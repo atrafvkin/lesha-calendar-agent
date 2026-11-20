@@ -44,8 +44,6 @@ def resolve_series(parsed, context, calendars):
         type(r["count"]) is not int or not 1 <= r["count"] <= 2147483647
     ):
         raise NeedsField("series_end")
-    if r["count"] is not None and r["until_date"] is not None:
-        raise NeedsField("series_end", "series_limits")
     if not parsed["start_time"] or not parsed["exact_start"]:
         raise NeedsField("time", "exact_time")
     name = parsed["timezone"] if parsed["timezone_explicit"] else context["timezone_snapshot"]
@@ -106,6 +104,13 @@ def resolve_series(parsed, context, calendars):
         context["series_anchor"] = {"date": first.isoformat(), "fingerprint": fingerprint}
     if until and until < first:
         raise NeedsField("series_end", "series_empty")
+    if until and r["count"] is not None:
+        weeks, remainder = divmod((until - first).days + 1, 7)
+        total = weeks * len(weekdays) + sum(
+            (first.weekday() + i) % 7 in weekdays for i in range(remainder)
+        )
+        if total != r["count"]:
+            raise NeedsField("series_end", "series_limits")
     p = dict(
         parsed,
         intent="single",

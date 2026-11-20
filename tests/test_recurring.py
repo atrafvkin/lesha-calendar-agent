@@ -250,3 +250,10 @@ def test_first_occurrence_bad_clock_is_clarification(proposal, clock):
     with pytest.raises(NeedsField) as exc:
         resolve(p)
     assert exc.value.field == "time"
+
+
+def test_matching_count_and_until_are_not_ambiguous(proposal):
+    p = series(proposal, count=2, until_date="2026-11-27", until_precision="explicit")
+    d = resolve(p)
+    assert d["recurrence"] == ["RRULE:FREQ=WEEKLY;BYDAY=FR;COUNT=2"]
+    assert [i["start"][:10] for i in d["intervals"]] == ["2026-11-20", "2026-11-27"]

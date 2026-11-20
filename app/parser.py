@@ -84,7 +84,7 @@ weekday of the FIRST date; recurring weekdays belong in recurrence.weekdays.
 No series end: until_date=null,count=null (infinite); do not ask for end or invent it.
 until_date is the inclusive last allowed SERIES date, not end_date of one meeting.
 count is TOTAL instances, not weeks. Preserve both count and until when both supplied;
-application will ask to resolve them. Do not infer a missing year for either boundary.
+application verifies they agree or asks to resolve them. Do not infer a missing year.
 start_time/end_time/duration_minutes describe ONE occurrence. Do not put the end of
 the series into end_date. A series requires an unambiguous IANA timezone; don't
 invent a city for a fixed UTC offset. Source timezone has priority over menu snapshot.

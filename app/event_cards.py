@@ -42,7 +42,7 @@ def known_details(parsed, payload):
             values["first_date"] = anchor["date"]
         if recurrence["count"] is not None:
             values["count"] = recurrence["count"]
-        elif recurrence["until_date"]:
+        if recurrence["until_date"]:
             values["until"] = recurrence["until_date"]
     lines = [t[k].format(value=v) for k, v in values.items() if v is not None]
     if recurrence and recurrence["count"] is None and not recurrence["until_date"]:
@@ -98,7 +98,8 @@ def card(request, payload):
                         .strftime("%d.%m.%Y %H:%M %z")
                     )
                 )
-        body = t["conflict"].format(conflicts="\n".join(lines))
+        template = "series_conflict" if payload["resolved"].get("recurrence") else "conflict"
+        body = t[template].format(conflicts="\n".join(lines))
         if pages > 1:
             body += t["conflict_pages"].format(count=len(conflicts), page=page + 1, pages=pages)
             navigation = []
