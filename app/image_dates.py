@@ -106,7 +106,7 @@ def guarded_date(value, ev, parts, timezone, previous):
         return None, False
 
 
-def guard_visual(proposal, parts, timezone, previous=None):
+def guard_visual(proposal, parts, timezone, previous=None, prior_unresolved=()):
     raw = VisualEvent.model_validate(proposal).model_dump()
     parsed = {k: raw[k] for k in ParsedEvent.model_fields}
     evidence = {k: raw[k] for k in ("date_evidence", "end_date_evidence", "until_evidence")}
@@ -123,6 +123,8 @@ def guard_visual(proposal, parts, timezone, previous=None):
             continue
         value = target.get(field)
         if value is None and ev["source"] == "none":
+            if field in prior_unresolved:
+                unresolved.append(field)
             continue
         result, valid = guarded_date(value, ev, parts, timezone, (prior or {}).get(field))
         target[field] = result

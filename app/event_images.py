@@ -130,7 +130,11 @@ class ImagePipeline:
                         return False
                     raw, meta = await pipe.parser.parse_images(ctx, sources, files)
                     parsed, provenance = guard_visual(
-                        raw, sources, p["timezone_snapshot"], p.get("parsed")
+                        raw,
+                        sources,
+                        p["timezone_snapshot"],
+                        p.get("parsed"),
+                        p.get("visual_dates", {}).get("unresolved_dates", []),
                     )
                     if p["write_mode"] == "test" and not parsed["summary"].startswith("[тест]"):
                         parsed["summary"] = "[тест] " + parsed["summary"][:293]

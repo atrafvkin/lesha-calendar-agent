@@ -348,3 +348,24 @@ async def test_image_api_error_has_no_sdk_retry_or_secret(settings, tmp_path):
     assert route.call_count == 1 and "synthetic-key" not in "".join(
         traceback.format_exception(exc.value)
     )
+
+
+def test_visual_clarification_cannot_drop_unresolved_end(proposal):
+    p = visual(proposal)
+    _, metadata = guard_visual(p, sources(), "Europe/Moscow", proposal, ["end_date"])
+    assert metadata["unresolved_dates"] == ["end_date"]
+
+
+def test_cost_estimate_counts_cache_writes_without_double_billing():
+    from app.stage4b_ops import estimated_usd
+
+    usage = {
+        "input_tokens": 2433,
+        "output_tokens": 205,
+        "input_tokens_details": {
+            "cached_tokens": 0,
+            "cache_write_tokens": 2430,
+            "cache_write_tokens_details": {"ttl_30m_tokens": 2430, "ttl_12h_tokens": 0},
+        },
+    }
+    assert estimated_usd(usage) == pytest.approx(0.00040655)
