@@ -1,6 +1,6 @@
 # работа над проектом
 
-- требования владельца: `docs/product-spec.md`. принятые решения: `docs/decisions.md`, фактическая приёмка: `docs/stage-01-report.md`, `docs/stage-02-report.md` и `docs/stage-03-report.md`.
+- требования владельца: `docs/product-spec.md`. принятые решения: `docs/decisions.md`, фактическая приёмка: `docs/stage-01-report.md`, `docs/stage-02-report.md`, `docs/stage-03-report.md` и `docs/stage-04a-report.md`.
 - только ресурсы `lesha-calendar-agent`; соседние боты, их базы и webhook не менять.
 - тексты и кнопки в `app/messages.json`, типы правил в `app/rules.py`, пользовательские настройки в postgres. defaults не должны перезаписывать сохранённое при старте.
 - `uv sync --frozen`, `uv run ruff check .`, `uv run ruff format --check .`, `uv run pytest -q`. полный набор требует отдельный `TEST_DATABASE_URL`; проверки миграций: `uv run python scripts/check_migrations.py`.
@@ -14,4 +14,6 @@
 
 - завершённый этап 3, ветка `codex/stage-03-recurring-events`, план `docs/stage-03-plan.md`. бессрочность не ограничивать 90 днями: это только окно проверки. серия имеет один parent id, код формирует rrule, проверяет все даты окна и подтверждает найденные recurrence/timeZone. старые одиночные payload совместимы.
 
-- рабочий выпуск этапа 3: `5f82de69f0b40a1bbfbdfdc901e7e9c0122a9577`, source railway явно закреплён на нём. не предполагать, что default branch или один push обновляет production. документы после приёмки могут быть более поздним commit.
+- рабочий выпуск этапа 4a: `748fab0f1b7cedee1e2dcae461415c1c55ceeb39`, ветка `codex/stage-04a-voice`, source railway явно закреплён на нём. deployment `fe7ebcf0-8ab6-4d85-88a3-fe661f7650c1`. не предполагать, что default branch или один push обновляет production. документы после приёмки могут быть более поздним commit.
+
+- этап 4a завершён: `VOICE_ENABLED=true`, `OPENAI_TRANSCRIPTION_MODEL=gpt-transcribe`, основной parser `gpt-6-luna`. обычный/пересланный telegram voice и голосовые уточнения; checkpoint расшифровки перед прежним pipeline. лимиты 300 секунд/20 mb/4000 символов. при любых изменениях сохранять допуск до скачивания, временные файлы/finally, счётчик speech до api и revision/lease fencing. 123 теста в ci, живая приёмка и очистка в `docs/stage-04a-report.md`; owner, recurring и voice включены. изображения/pdf/ссылки остаются будущими подэтапами.
