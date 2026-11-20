@@ -22,6 +22,13 @@ class EventPipeline:
         self.settings, self.sessions, self.vault = settings, sessions, vault
         self.bot, self.parser, self.events = bot, parser, events
 
+    async def exhausted(self, job):
+        async with self.sessions() as s:
+            operation = await s.get(WriteOperation, job.request_id)
+        await self.transition(
+            job, "uncertain" if operation else "error", error="generic", retryable=False
+        )
+
     async def mutate(self, job, action, allow_revision=False):
         async with self.sessions.begin() as s:
             await lock_owner(s, self.settings.owner_telegram_id)
@@ -142,7 +149,7 @@ class EventPipeline:
         async def save(s, row, data):
             if row.status != "parsing":
                 return
-            data.update(parsed=parsed, usage=meta)
+            data.update(parsed=parsed, usage=meta, parsed_source_text=ctx["text"])
             data.pop("clarification", None)
             s.add(
                 DraftRevision(

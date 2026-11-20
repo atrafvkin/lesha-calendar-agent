@@ -143,7 +143,8 @@ async def test_fast_inbox_duplicate_complete_and_restart(db, proposal):
     await drain(h)
     assert h.events.insert_calls == 1
     assert h.bot.send_message.await_count == 1
-    assert "добавлено" in h.bot.edit_message_text.call_args.kwargs["text"]
+    last_card = h.bot.edit_message_text.call_args or h.bot.send_message.call_args
+    assert "добавлено" in last_card.kwargs["text"]
     async with h.sessions() as s:
         op = await s.get(WriteOperation, req.id)
         body = h.vault.open_json(op.payload_cipher)["body"]
@@ -179,7 +180,13 @@ async def test_missing_time_restart_simple_reply_timezone_snapshot_and_stale(db,
 
 async def test_conflict_three_actions_and_new_material_conflict(db, proposal):
     h = await setup(db, proposal)
-    c = {"key": "a", "title": "занято", "calendar": "primary", "start": "15:00", "end": "16:00"}
+    c = {
+        "key": "a",
+        "title": "занято",
+        "calendar": "primary",
+        "start": "2035-11-21T12:00:00+00:00",
+        "end": "2035-11-21T13:00:00+00:00",
+    }
     h.events.overlaps = [c]
     await h.flow.accept(incoming(text="21 ноября 2035 в 15:30 встреча, primary"))
     await drain(h)

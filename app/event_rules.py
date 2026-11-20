@@ -70,6 +70,29 @@ def resolve_draft(parsed, context, calendars):
         raise NeedsField("date", "invalid_date") from None
     if parsed["weekday"] is not None and day.weekday() != parsed["weekday"]:
         raise NeedsField("date", "weekday")
+    if parsed["date_precision"] == "relative":
+        source = context.get("parsed_source_text", context.get("text", "")).casefold()
+        reference = context.get("reference_at")
+        relative_day = next(
+            (
+                delta
+                for word, delta in (("послезавтра", 2), ("завтра", 1), ("сегодня", 0))
+                if re.search(r"\b" + word + r"\b", source)
+            ),
+            None,
+        )
+        if relative_day is not None and reference:
+            name = (
+                parsed["timezone"] if parsed["timezone_explicit"] else context["timezone_snapshot"]
+            )
+            try:
+                expected = datetime.fromisoformat(reference).astimezone(
+                    zone(name or "")
+                ).date() + timedelta(days=relative_day)
+            except (ValueError, ZoneInfoNotFoundError):
+                raise NeedsField("timezone") from None
+            if day != expected:
+                raise NeedsField("date", "ambiguity")
     if not parsed["start_time"] or not parsed["exact_start"]:
         raise NeedsField("time", "exact_time")
     tz_name = parsed["timezone"] if parsed["timezone_explicit"] else context["timezone_snapshot"]
@@ -123,7 +146,7 @@ def simple_answer(parsed, field, text):
             clock = time.fromisoformat(text.zfill(5))
         except ValueError:
             return None
-        p.update(start_time=clock.strftime("%H:%M"), exact_start=True, end_time=None, end_date=None)
+        p.update(start_time=clock.strftime("%H:%M"), exact_start=True)
     elif field == "date" and re.fullmatch(r"\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4}", text):
         try:
             day = (
@@ -133,7 +156,18 @@ def simple_answer(parsed, field, text):
             )
         except ValueError:
             return None
-        p.update(date=day.isoformat(), date_precision="explicit", weekday=None, end_date=None)
+        end_day = None
+        if p.get("date") and p.get("end_date"):
+            try:
+                end_day = day + (date.fromisoformat(p["end_date"]) - date.fromisoformat(p["date"]))
+            except ValueError:
+                return None
+        p.update(
+            date=day.isoformat(),
+            date_precision="explicit",
+            weekday=None,
+            end_date=end_day.isoformat() if end_day else None,
+        )
     elif field == "timezone":
         try:
             zone(text)

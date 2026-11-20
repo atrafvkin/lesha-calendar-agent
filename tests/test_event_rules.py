@@ -143,3 +143,18 @@ def test_existing_events_half_open_and_busy_semantics():
     assert (all_day[1] - all_day[0]).total_seconds() == 86400
     with pytest.raises(NeedsField, match="invalid_google_event"):
         busy_interval({"start": {}}, "Europe/Moscow")
+
+
+def test_simple_start_preserves_explicit_end(proposal, context):
+    proposal.update(start_time=None, exact_start=False, end_time="16:15")
+    updated = simple_answer(proposal, "time", "15:30")
+    assert resolve(updated, context)["end"] == "2026-11-21T16:15:00+03:00"
+
+
+def test_relative_date_checked_against_frozen_original(proposal, context):
+    proposal.update(date_precision="relative", date="2026-11-22")
+    context["text"] = "завтра в 15:30"
+    with pytest.raises(NeedsField, match="ambiguity"):
+        resolve(proposal, context)
+    proposal["date"] = "2026-11-21"
+    assert resolve(proposal, context)["start"].startswith("2026-11-21")

@@ -1,5 +1,6 @@
 from datetime import datetime
 
+from app.event_rules import zone
 from app.telegram_ui import TEXT, button
 
 
@@ -26,7 +27,13 @@ def card(request, payload):
     elif status == "conflict":
         lines = []
         for c in payload.get("conflicts", [])[:8]:
-            lines.append(t["conflict_item"].format(**c))
+            item = dict(c)
+            tz = zone(payload["resolved"]["timezone"])
+            for field in ("start", "end"):
+                item[field] = (
+                    datetime.fromisoformat(c[field]).astimezone(tz).strftime("%d.%m.%Y %H:%M %z")
+                )
+            lines.append(t["conflict_item"].format(**item))
         body = t["conflict"].format(conflicts="\n".join(lines))
         if len(payload.get("conflicts", [])) > 8:
             body += t["more_conflicts"]

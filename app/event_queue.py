@@ -87,7 +87,11 @@ class Worker:
             return False
         try:
             async with asyncio.timeout(85):
-                repeat = await self.handler(job)
+                if job.kind == "work" and job.attempts > 6:
+                    await self.handler.exhausted(job)
+                    repeat = False
+                else:
+                    repeat = await self.handler(job)
             error = None
         except asyncio.CancelledError:
             raise  # Lease expiry, including a crash, safely recovers the job.

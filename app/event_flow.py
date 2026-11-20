@@ -1,5 +1,6 @@
 """Fast, transactional inbox for owner text and revision-scoped callbacks."""
 
+from datetime import datetime
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -186,6 +187,7 @@ class EventFlow:
             await notice(s, self.vault, update.update_id, owner.id, "stale", cb.id)
             return
         p, action = self.vault.open_json(req.payload_cipher), parts[3]
+        owner.edit_calendar_id, owner.edit_expires_at = None, None
         operation = await s.get(WriteOperation, req.id)
         if req.status in ("writing", "uncertain") and action != "reconcile":
             await notice(s, self.vault, update.update_id, owner.id, "write_in_progress", cb.id)
@@ -211,6 +213,16 @@ class EventFlow:
             req.status, work = "checking", True
         elif action == "time" and req.status == "conflict" and not operation:
             p.pop("approved_conflicts", None)
+            if p.get("resolved"):
+                draft = p["resolved"]
+                p["parsed"]["duration_minutes"] = int(
+                    (
+                        datetime.fromisoformat(draft["end"])
+                        - datetime.fromisoformat(draft["start"])
+                    ).total_seconds()
+                    // 60
+                )
+                p["parsed"]["end_time"], p["parsed"]["end_date"] = None, None
             req.status, req.awaiting_field, p["reason"] = "awaiting", "time", "time"
         elif action == "retry" and req.status == "error" and p.get("retryable") and not operation:
             req.status, work = ("checking" if p.get("parsed") else "parsing"), True

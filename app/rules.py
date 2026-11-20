@@ -28,7 +28,6 @@ class UserRules(BaseModel):
         return value
 
 
-# Stage 2 parser exists, but the Telegram flow and writes are not enabled yet.
-EVENT_CREATION_ENABLED = False
+# Event creation is gated by Settings.event_write_mode (off/test/owner).
 DIGEST_ENABLED = False
 CHANGE_NOTIFICATIONS_ENABLED = False
