@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from aiogram import Bot
 from aiogram.types import BotCommand, Update
@@ -58,6 +59,25 @@ def create_app(settings=None, bot_override=None):
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.sessions, app.state.google, app.state.ui = sessions, google, ui
+
+    def public_page(name):
+        return HTMLResponse(
+            (Path(__file__).parent / "pages" / name).read_text(encoding="utf-8"),
+            headers={
+                "Referrer-Policy": "no-referrer",
+                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
+                "frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @app.get("/")
+    async def home():
+        return public_page("index.html")
+
+    @app.get("/privacy")
+    async def privacy():
+        return public_page("privacy.html")
 
     @app.middleware("http")
     async def safe_errors(request, call_next):
