@@ -300,3 +300,43 @@ async def test_purpose_entry_and_unrelated_text_do_not_replace_draft(db, proposa
         owner.edit_expires_at = now() + timedelta(minutes=15)
     assert not await h.flow.accept(incoming(uid=3, text="назначение календаря"))
     assert (await request(h)).status == "awaiting"
+
+
+async def test_uncertain_absent_write_new_conflict_requires_consent_same_operation(db, proposal):
+    h = await setup(db, proposal)
+    original_insert = h.events.insert
+
+    async def dropped_before_response(operation):
+        raise GoogleProblem("write_uncertain")
+
+    h.events.insert = dropped_before_response
+    await h.flow.accept(incoming(text="21 ноября 2035 в 15:30 встреча"))
+    for _ in range(8):
+        async with h.sessions.begin() as s:
+            await s.execute(
+                update(EventJob).where(EventJob.status == "pending").values(run_at=now())
+            )
+        await h.worker.tick()
+        if (await request(h)).status == "uncertain":
+            break
+    req = await request(h)
+    async with h.sessions() as s:
+        stable_id = (await s.get(WriteOperation, req.id)).event_id
+    h.events.overlaps = [
+        {
+            "key": "new",
+            "title": "занято",
+            "calendar": "primary",
+            "start": "2035-11-21T12:00:00+00:00",
+            "end": "2035-11-21T13:00:00+00:00",
+        }
+    ]
+    await drain(h)
+    req = await request(h)
+    assert req.status == "conflict"
+    await h.flow.accept(incoming(uid=2, text="/new другая встреча"))
+    assert (await request(h)).id == req.id
+    h.events.insert = original_insert
+    await click(h, req, "anyway", uid=3)
+    assert (await request(h)).status == "succeeded"
+    assert list(h.events.saved) == [stable_id]

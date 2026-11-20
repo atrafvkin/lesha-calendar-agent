@@ -212,10 +212,6 @@ class EventPipeline:
         )
         keys = [c["key"] for c in conflicts]
         if set(keys) - set(p.get("approved_conflicts", [])):
-            if operation:
-                # A prior ambiguous POST cannot be cancelled or replaced with a new operation.
-                await self.transition(job, "uncertain", error="conflicts_changed")
-                return False
             await self.transition(
                 job,
                 "conflict",
@@ -223,6 +219,7 @@ class EventPipeline:
                 conflict_keys=keys,
                 resolved=draft,
                 calendar_title=selected["title"],
+                write_started=bool(operation),
             )
             return False
         event_id = operation_row.event_id if operation_row else uuid4().hex

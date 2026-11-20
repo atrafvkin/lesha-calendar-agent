@@ -81,7 +81,14 @@ class EventFlow:
                 .order_by(EventRequest.created_at.desc())
                 .limit(1)
             )
-            if active and active.status in ("writing", "uncertain"):
+            pending_write = await s.get(WriteOperation, active.id) if active else None
+            if active and (
+                active.status in ("writing", "uncertain")
+                or (
+                    pending_write
+                    and pending_write.status not in ("rejected", "succeeded", "test_cleaned")
+                )
+            ):
                 await notice(s, self.vault, update.update_id, owner.id, "write_in_progress")
                 return True
             if command == "/cancel":

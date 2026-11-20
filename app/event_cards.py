@@ -37,10 +37,11 @@ def card(request, payload):
         body = t["conflict"].format(conflicts="\n".join(lines))
         if len(payload.get("conflicts", [])) > 8:
             body += t["more_conflicts"]
-        rows += [
-            [button(t["anyway"], callback(request, "anyway"))],
-            [button(t["change_time"], callback(request, "time"))],
-        ]
+        rows.append([button(t["anyway"], callback(request, "anyway"))])
+        if payload.get("write_started"):
+            body += t["recovering_conflict"]
+        else:
+            rows.append([button(t["change_time"], callback(request, "time"))])
     elif status == "succeeded":
         d = payload["resolved"]
         start, end = datetime.fromisoformat(d["start"]), datetime.fromisoformat(d["end"])
@@ -61,7 +62,13 @@ def card(request, payload):
         rows.append([button(t["reconcile"], callback(request, "reconcile"))])
     else:
         body = t.get(status, t["parsing"])
-    if status not in ("succeeded", "cancelled", "unsupported", "writing", "uncertain"):
+    if status not in (
+        "succeeded",
+        "cancelled",
+        "unsupported",
+        "writing",
+        "uncertain",
+    ) and not payload.get("write_started"):
         rows.append([button(t["cancel"], callback(request, "cancel"))])
     rows.append([button(TEXT["labels"]["menu"], "menu")])
     suffix = t["test_mode"] if payload.get("write_mode") == "test" else ""
