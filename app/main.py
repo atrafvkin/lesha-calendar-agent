@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from aiogram import Bot
+from aiogram.exceptions import TelegramRetryAfter
 from aiogram.types import BotCommand, Update
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -17,6 +18,32 @@ from app.security import Vault, valid_secret
 from app.telegram_ui import TEXT, TelegramUI
 
 logger = logging.getLogger("lesha")
+
+
+async def configure_telegram(bot, settings):
+    # Cosmetic Telegram changes have much stricter limits than webhook registration.
+    # A restart must not spend those limits or make availability depend on them.
+    try:
+        if (await bot.get_my_name()).name != TEXT["bot_name"]:
+            await bot.set_my_name(name=TEXT["bot_name"])
+    except TelegramRetryAfter:
+        logger.warning("telegram name update deferred by rate limit")
+    commands = [
+        BotCommand(command="start", description=TEXT["command_start"]),
+        BotCommand(command="menu", description=TEXT["labels"]["menu"]),
+    ]
+    try:
+        if await bot.get_my_commands() != commands:
+            await bot.set_my_commands(commands)
+    except TelegramRetryAfter:
+        logger.warning("telegram commands update deferred by rate limit")
+    await bot.set_webhook(
+        settings.public_base_url + "/telegram/webhook",
+        secret_token=settings.webhook_secret.get_secret_value(),
+        allowed_updates=["message", "callback_query"],
+        drop_pending_updates=False,
+        max_connections=1,
+    )
 
 
 def create_app(settings=None, bot_override=None):
@@ -35,20 +62,13 @@ def create_app(settings=None, bot_override=None):
         async with sessions.begin() as session:
             await ensure_owner(session, settings.owner_telegram_id)
         if bot and not bot_override:
-            await bot.set_my_name(name=TEXT["bot_name"])
-            await bot.set_my_commands(
-                [
-                    BotCommand(command="start", description=TEXT["command_start"]),
-                    BotCommand(command="menu", description=TEXT["labels"]["menu"]),
-                ]
-            )
-            await bot.set_webhook(
-                settings.public_base_url + "/telegram/webhook",
-                secret_token=settings.webhook_secret.get_secret_value(),
-                allowed_updates=["message", "callback_query"],
-                drop_pending_updates=False,
-                max_connections=1,
-            )
+            try:
+                await configure_telegram(bot, settings)
+            except Exception as exc:
+                await bot.session.close()
+                await engine.dispose()
+                logger.error("telegram setup failed: %s", type(exc).__name__)
+                raise RuntimeError("telegram setup failed") from None
             logger.info("telegram webhook configured")
         else:
             logger.info("http foundation started; telegram configuration pending")
