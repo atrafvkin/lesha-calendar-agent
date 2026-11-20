@@ -1,3 +1,5 @@
+from typing import Literal
+
 from cryptography.fernet import Fernet
 from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -15,6 +17,10 @@ class Settings(BaseSettings):
     google_client_secret: SecretStr | None = None
     google_consent_mode: str = "not_configured"
     port: int = 8080
+    openai_api_key: SecretStr | None = None
+    openai_model: str = "gpt-6-luna"
+    event_write_mode: Literal["off", "test", "owner"] = "off"
+    test_calendar_id: int | None = None
 
     @field_validator("owner_telegram_id")
     @classmethod
