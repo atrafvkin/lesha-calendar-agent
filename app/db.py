@@ -85,6 +85,57 @@ class TelegramUpdate(Base):
     sent_message_id: Mapped[int | None] = mapped_column(BigInteger)
 
 
+class EventRequest(Base):
+    __tablename__ = "event_requests"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owners.id"), index=True)
+    update_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(20), default="parsing")
+    awaiting_field: Mapped[str | None] = mapped_column(String(30))
+    payload_cipher: Mapped[str] = mapped_column(Text)
+    parse_calls: Mapped[int] = mapped_column(Integer, default=0)
+    card_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    card_version: Mapped[int] = mapped_column(Integer, default=1)
+    delivered_version: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class DraftRevision(Base):
+    __tablename__ = "draft_revisions"
+    request_id: Mapped[str] = mapped_column(ForeignKey("event_requests.id"), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, primary_key=True)
+    payload_cipher: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class WriteOperation(Base):
+    __tablename__ = "write_operations"
+    request_id: Mapped[str] = mapped_column(ForeignKey("event_requests.id"), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    event_id: Mapped[str] = mapped_column(String(64), unique=True)
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    payload_cipher: Mapped[str] = mapped_column(Text)
+    result_cipher: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class EventJob(Base):
+    __tablename__ = "event_jobs"
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    request_id: Mapped[str | None] = mapped_column(ForeignKey("event_requests.id"), index=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    kind: Mapped[str] = mapped_column(String(20))
+    payload_cipher: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_token: Mapped[str | None] = mapped_column(String(32))
+    last_error: Mapped[str | None] = mapped_column(String(40))
+
+
 def make_database(url):
     engine = create_async_engine(
         url,

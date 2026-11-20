@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.config import Settings
 from app.db import Base, ensure_owner, make_database
 from app.google import GoogleService
+from app.parser import ParsedEvent
 from app.security import Vault
 
 
@@ -52,3 +53,27 @@ async def db(settings):
     async with admin.begin() as conn:
         await conn.execute(text(f"DROP SCHEMA {schema} CASCADE"))
     await admin.dispose()
+
+
+@pytest.fixture
+def proposal():
+    return ParsedEvent(
+        intent="single",
+        summary="встреча",
+        date="2026-11-21",
+        date_precision="explicit",
+        start_time="15:30",
+        exact_start=True,
+        end_date=None,
+        end_time=None,
+        duration_minutes=None,
+        timezone=None,
+        timezone_explicit=False,
+        weekday=None,
+        calendar_id=1,
+        candidate_calendar_ids=[],
+        location="",
+        description="",
+        missing_fields=[],
+        ambiguities=[],
+    ).model_dump()

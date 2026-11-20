@@ -1,0 +1,120 @@
+"""Postgres leases; external requests never hold the owner's transaction lock."""
+
+import asyncio
+import logging
+from datetime import timedelta
+from uuid import uuid4
+
+from sqlalchemy import or_, select
+from sqlalchemy.dialects.postgresql import insert
+
+from app.db import EventJob, EventRequest, lock_owner, now
+
+log = logging.getLogger("lesha")
+
+
+async def enqueue(session, request, kind="work"):
+    key = f"{request.id}:card" if kind == "card" else f"{request.id}:{request.revision}:work"
+    await session.execute(
+        insert(EventJob)
+        .values(
+            id=key,
+            request_id=request.id,
+            revision=request.revision,
+            kind=kind,
+            status="pending",
+            attempts=0,
+            run_at=now(),
+        )
+        .on_conflict_do_nothing()
+    )
+    if kind == "card":
+        job = await session.get(EventJob, key, with_for_update=True)
+        if job.status == "done":
+            job.status, job.run_at, job.attempts = "pending", now(), 0
+
+
+async def notice(session, vault, update_id, owner_id, template, callback_id=None):
+    await session.execute(
+        insert(EventJob)
+        .values(
+            id=f"notice:{update_id}",
+            kind="notice",
+            revision=1,
+            payload_cipher=vault.seal_json(
+                {
+                    "owner_id": owner_id,
+                    "template": template,
+                    "callback_id": callback_id,
+                }
+            ),
+            status="pending",
+            attempts=0,
+            run_at=now(),
+        )
+        .on_conflict_do_nothing()
+    )
+
+
+class Worker:
+    def __init__(self, sessions, handler):
+        self.sessions, self.handler = sessions, handler
+
+    async def claim(self):
+        async with self.sessions.begin() as s:
+            job = await s.scalar(
+                select(EventJob)
+                .where(
+                    EventJob.run_at <= now(),
+                    or_(
+                        EventJob.status == "pending",
+                        (EventJob.status == "running") & (EventJob.lease_until < now()),
+                    ),
+                )
+                .order_by(EventJob.run_at, EventJob.id)
+                .limit(1)
+                .with_for_update(skip_locked=True)
+            )
+            if job is None:
+                return None
+            job.status, job.lease_token = "running", uuid4().hex
+            job.lease_until, job.attempts = now() + timedelta(seconds=120), job.attempts + 1
+            return job
+
+    async def tick(self):
+        job = await self.claim()
+        if job is None:
+            return False
+        try:
+            async with asyncio.timeout(85):
+                repeat = await self.handler(job)
+            error = None
+        except asyncio.CancelledError:
+            raise  # Lease expiry, including a crash, safely recovers the job.
+        except Exception as exc:
+            error, repeat = type(exc).__name__, True
+            log.warning("event job failed: %s", error)
+        async with self.sessions.begin() as s:
+            if job.kind == "card":
+                await lock_owner(s, self.handler.settings.owner_telegram_id)
+                req = await s.get(EventRequest, job.request_id)
+                repeat = repeat or bool(req and req.card_version > req.delivered_version)
+            saved = await s.get(EventJob, job.id, with_for_update=True)
+            if saved.lease_token != job.lease_token:
+                return True
+            saved.status = "pending" if repeat else "done"
+            saved.run_at = now() + timedelta(seconds=min(60, 2 ** min(saved.attempts, 6)))
+            saved.last_error = error
+            saved.lease_until, saved.lease_token = None, None
+        return True
+
+    async def run(self):
+        while True:
+            try:
+                if not await self.tick():
+                    await asyncio.sleep(0.4)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("event worker unavailable: %s", type(exc).__name__)
+                await asyncio.sleep(2)

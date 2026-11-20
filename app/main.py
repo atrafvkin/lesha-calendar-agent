@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from aiogram import Bot
@@ -13,7 +13,12 @@ from sqlalchemy import text
 
 from app.config import Settings
 from app.db import ensure_owner, lock_owner, make_database
+from app.event_flow import EventFlow
+from app.event_pipeline import EventPipeline
+from app.event_queue import Worker
 from app.google import GoogleProblem, GoogleService
+from app.google_events import GoogleEvents
+from app.parser import EventParser
 from app.security import Vault, valid_secret
 from app.telegram_ui import TEXT, TelegramUI
 
@@ -55,6 +60,10 @@ def create_app(settings=None, bot_override=None):
         Bot(settings.bot_token.get_secret_value()) if settings.bot_token else None
     )
     ui = TelegramUI(settings, sessions, google, vault, bot)
+    flow = EventFlow(settings, sessions, vault)
+    events = GoogleEvents(settings, sessions, google, vault)
+    pipeline = EventPipeline(settings, sessions, vault, bot, EventParser(settings), events)
+    worker = Worker(sessions, pipeline)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -72,13 +81,22 @@ def create_app(settings=None, bot_override=None):
             logger.info("telegram webhook configured")
         else:
             logger.info("http foundation started; telegram configuration pending")
-        yield
+        tasks = [asyncio.create_task(worker.run()) for _ in range(2)] if bot else []
+        try:
+            yield
+        finally:
+            for task in tasks:
+                task.cancel()
+            for task in tasks:
+                with suppress(asyncio.CancelledError):
+                    await task
         if bot and not bot_override:
             await bot.session.close()
         await engine.dispose()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.sessions, app.state.google, app.state.ui = sessions, google, ui
+    app.state.flow, app.state.worker = flow, worker
 
     def public_page(name):
         return HTMLResponse(
@@ -143,7 +161,8 @@ def create_app(settings=None, bot_override=None):
             return JSONResponse({"status": "invalid"}, status_code=400)
         try:
             async with asyncio.timeout(50):
-                await ui.handle(update)
+                if not await flow.accept(update):
+                    await ui.handle(update)
         except Exception as exc:
             logger.error("telegram update failed: %s", type(exc).__name__)
             return JSONResponse({"status": "retry"}, status_code=503)

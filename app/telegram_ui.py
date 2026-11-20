@@ -140,6 +140,7 @@ class TelegramUI:
                 timezone=owner.timezone,
                 duration=owner.default_duration_minutes,
                 morning=owner.morning_time,
+                event_mode=TEXT["event_modes"][self.settings.event_write_mode],
             )
             if self.settings.google_consent_mode == "testing":
                 result += TEXT["status_testing"]

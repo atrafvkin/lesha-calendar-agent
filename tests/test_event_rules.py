@@ -12,31 +12,6 @@ from app.event_rules import (
     unsupported_source,
     zone,
 )
-from app.parser import ParsedEvent
-
-
-@pytest.fixture
-def proposal():
-    return ParsedEvent(
-        intent="single",
-        summary="встреча",
-        date="2026-11-21",
-        date_precision="explicit",
-        start_time="15:30",
-        exact_start=True,
-        end_date=None,
-        end_time=None,
-        duration_minutes=None,
-        timezone=None,
-        timezone_explicit=False,
-        weekday=None,
-        calendar_id=1,
-        candidate_calendar_ids=[],
-        location="",
-        description="",
-        missing_fields=[],
-        ambiguities=[],
-    ).model_dump()
 
 
 @pytest.fixture

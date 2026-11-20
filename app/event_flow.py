@@ -1,0 +1,224 @@
+"""Fast, transactional inbox for owner text and revision-scoped callbacks."""
+
+from uuid import uuid4
+
+from sqlalchemy import select
+
+from app.db import (
+    DraftRevision,
+    EventRequest,
+    TelegramUpdate,
+    WriteOperation,
+    ensure_owner,
+    lock_owner,
+    now,
+)
+from app.event_queue import enqueue, notice
+from app.event_rules import simple_answer, unsupported_source
+from app.security import authorized
+
+TERMINAL = ("succeeded", "cancelled", "unsupported")
+
+
+class EventFlow:
+    def __init__(self, settings, sessions, vault):
+        self.settings, self.sessions, self.vault = settings, sessions, vault
+
+    async def changed(self, s, req, payload, work=False):
+        req.payload_cipher = self.vault.seal_json(payload)
+        req.card_version += 1
+        req.updated_at = now()
+        await enqueue(s, req, "card")
+        if work:
+            if req.status == "checking" and payload.get("parsed"):
+                s.add(
+                    DraftRevision(
+                        request_id=req.id,
+                        revision=req.revision,
+                        payload_cipher=self.vault.seal_json(
+                            {"parsed": payload["parsed"], "source": "deterministic"}
+                        ),
+                    )
+                )
+            await enqueue(s, req)
+
+    async def accept(self, update):
+        if not authorized(update, self.settings.owner_telegram_id):
+            return True
+        cb, msg = update.callback_query, update.message
+        text = (msg.text or "").strip() if msg else ""
+        command = text.split()[0].split("@")[0] if text.startswith("/") else ""
+        if cb and not (cb.data or "").startswith("e:"):
+            return False
+        if command and command not in ("/new", "/cancel"):
+            return False
+        async with self.sessions.begin() as s:
+            await lock_owner(s, self.settings.owner_telegram_id)
+            owner = await ensure_owner(s, self.settings.owner_telegram_id)
+            if not cb and owner.edit_calendar_id and owner.edit_expires_at > now() and not command:
+                return False  # Explicit calendar-purpose entry belongs to the existing menu.
+            if await s.get(TelegramUpdate, update.update_id):
+                return True
+            s.add(
+                TelegramUpdate(
+                    update_id=update.update_id,
+                    owner_id=owner.id,
+                    status="completed",
+                    response_cipher=self.vault.seal_json({"event_inbox": True}),
+                    completed_at=now(),
+                )
+            )
+            if cb:
+                await self.callback(s, owner, update)
+                return True
+            active = await s.scalar(
+                select(EventRequest)
+                .where(
+                    EventRequest.owner_id == owner.id,
+                    EventRequest.status.not_in(TERMINAL),
+                )
+                .order_by(EventRequest.created_at.desc())
+                .limit(1)
+            )
+            if active and active.status in ("writing", "uncertain"):
+                await notice(s, self.vault, update.update_id, owner.id, "write_in_progress")
+                return True
+            if command == "/cancel":
+                if active:
+                    active.revision += 1
+                    active.status = "cancelled"
+                    await self.changed(s, active, self.vault.open_json(active.payload_cipher))
+                else:
+                    await notice(s, self.vault, update.update_id, owner.id, "no_active")
+                return True
+            if command == "/new":
+                if active:
+                    active.revision += 1
+                    active.status = "cancelled"
+                    await self.changed(s, active, self.vault.open_json(active.payload_cipher))
+                active = None
+                owner.edit_calendar_id, owner.edit_expires_at = None, None
+                text = text.partition(" ")[2].strip()
+                if not text:
+                    await notice(s, self.vault, update.update_id, owner.id, "new_prompt")
+                    return True
+            if active:
+                p = self.vault.open_json(active.payload_cipher)
+                answer = (
+                    simple_answer(p["parsed"], active.awaiting_field, text)
+                    if p.get("parsed")
+                    else None
+                )
+                replies = (
+                    msg.reply_to_message
+                    and msg.reply_to_message.message_id == active.card_message_id
+                )
+                if active.status == "awaiting" and (answer or replies):
+                    active.revision += 1
+                    active.awaiting_field = None
+                    p.pop("approved_conflicts", None)
+                    if answer:
+                        p["parsed"], active.status = answer, "checking"
+                    elif active.parse_calls < 3:
+                        p["clarification"] = text
+                        active.status = "parsing"
+                    else:
+                        p.update(error="parse_limit", retryable=False)
+                        active.status = "error"
+                    await self.changed(s, active, p, work=active.status != "error")
+                else:
+                    await notice(s, self.vault, update.update_id, owner.id, "active_request")
+                return True
+            if self.settings.event_write_mode == "off":
+                await notice(s, self.vault, update.update_id, owner.id, "disabled")
+                return True
+            if (
+                not text
+                or len(text) > 4000
+                or msg.caption
+                or msg.photo
+                or msg.document
+                or msg.voice
+            ):
+                await notice(s, self.vault, update.update_id, owner.id, "unsupported_input")
+                return True
+            source = "forward" if msg.forward_origin else "text"
+            received = now()
+            original = msg.forward_origin.date if msg.forward_origin else received
+            payload = {
+                "text": text,
+                "received_at": received.isoformat(),
+                "reference_at": original.isoformat() if original else None,
+                "source_kind": source,
+                "timezone_snapshot": owner.timezone,
+                "default_duration_minutes": owner.default_duration_minutes,
+                "source_message_id": msg.message_id,
+                "write_mode": self.settings.event_write_mode,
+            }
+            req = EventRequest(
+                id=uuid4().hex,
+                owner_id=owner.id,
+                update_id=update.update_id,
+                revision=1,
+                status="unsupported" if unsupported_source(text) else "parsing",
+                payload_cipher=self.vault.seal_json(payload),
+                card_version=1,
+            )
+            s.add(req)
+            await s.flush()
+            await enqueue(s, req, "card")
+            if req.status == "parsing":
+                await enqueue(s, req)
+        return True
+
+    async def callback(self, s, owner, update):
+        cb = update.callback_query
+        parts = cb.data.split(":")
+        req = await s.get(EventRequest, parts[1]) if len(parts) == 4 else None
+        if (
+            not req
+            or req.owner_id != owner.id
+            or not parts[2].isdigit()
+            or req.revision != int(parts[2])
+            or req.status in TERMINAL
+            or req.card_message_id != cb.message.message_id
+        ):
+            await notice(s, self.vault, update.update_id, owner.id, "stale", cb.id)
+            return
+        p, action = self.vault.open_json(req.payload_cipher), parts[3]
+        operation = await s.get(WriteOperation, req.id)
+        if req.status in ("writing", "uncertain") and action != "reconcile":
+            await notice(s, self.vault, update.update_id, owner.id, "write_in_progress", cb.id)
+            return
+        work = False
+        if action == "cancel" and (not operation or operation.status == "rejected"):
+            req.status = "cancelled"
+        elif (
+            action.startswith("cal.")
+            and req.status == "awaiting"
+            and req.awaiting_field == "calendar"
+        ):
+            identifier = action[4:]
+            if not identifier.isdigit() or int(identifier) not in {
+                c["id"] for c in p.get("calendars", [])
+            }:
+                return
+            p["parsed"]["calendar_id"] = int(identifier)
+            p["parsed"]["ambiguities"] = []
+            req.status, work = "checking", True
+        elif action == "anyway" and req.status == "conflict":
+            p["approved_conflicts"] = p["conflict_keys"]
+            req.status, work = "checking", True
+        elif action == "time" and req.status == "conflict" and not operation:
+            p.pop("approved_conflicts", None)
+            req.status, req.awaiting_field, p["reason"] = "awaiting", "time", "time"
+        elif action == "retry" and req.status == "error" and p.get("retryable") and not operation:
+            req.status, work = ("checking" if p.get("parsed") else "parsing"), True
+        elif action == "reconcile" and req.status == "uncertain" and operation:
+            req.status, work = "writing", True
+        else:
+            await notice(s, self.vault, update.update_id, owner.id, "stale", cb.id)
+            return
+        req.revision += 1
+        p["callback_id"] = cb.id
+        await self.changed(s, req, p, work=work)
