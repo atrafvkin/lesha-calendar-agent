@@ -145,6 +145,7 @@ async def test_fast_inbox_duplicate_complete_and_restart(db, proposal):
     assert h.bot.send_message.await_count == 1
     last_card = h.bot.edit_message_text.call_args or h.bot.send_message.call_args
     assert "добавлено" in last_card.kwargs["text"]
+    assert last_card.kwargs["link_preview_options"].is_disabled
     async with h.sessions() as s:
         op = await s.get(WriteOperation, req.id)
         body = h.vault.open_json(op.payload_cipher)["body"]
@@ -160,6 +161,10 @@ async def test_missing_time_restart_simple_reply_timezone_snapshot_and_stale(db,
     await drain(h)
     old = await request(h)
     assert old.status == "awaiting" and old.awaiting_field == "time"
+    last_card = h.bot.edit_message_text.call_args or h.bot.send_message.call_args
+    assert "2035-11-21" in last_card.kwargs["text"]
+    assert "60 мин." in last_card.kwargs["text"]
+    assert "Europe/Moscow" in last_card.kwargs["text"]
     async with h.sessions.begin() as s:
         (await s.get(Owner, 1234)).timezone = "Europe/Berlin"
     h.flow = EventFlow(h.settings, h.sessions, h.vault)
@@ -176,6 +181,19 @@ async def test_missing_time_restart_simple_reply_timezone_snapshot_and_stale(db,
             await s.scalars(select(DraftRevision).where(DraftRevision.request_id == req.id))
         ).all()
         assert len(revisions) == 2
+
+
+async def test_test_mode_keeps_cleanup_marker_when_model_omits_it(db, proposal):
+    h = await setup(db, proposal)
+    h.settings.event_write_mode = "test"
+    await h.flow.accept(incoming(text="[тест] встреча 21 ноября 2035 в 15:30, primary"))
+    await drain(h)
+    req = await request(h)
+    assert req.status == "succeeded"
+    async with h.sessions() as s:
+        op = await s.get(WriteOperation, req.id)
+        body = h.vault.open_json(op.payload_cipher)["body"]
+        assert body["summary"] == "[тест] встреча"
 
 
 async def test_conflict_three_actions_and_new_material_conflict(db, proposal):

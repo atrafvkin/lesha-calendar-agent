@@ -4,7 +4,7 @@ from datetime import datetime
 from uuid import uuid4
 
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import InlineKeyboardMarkup
+from aiogram.types import InlineKeyboardMarkup, LinkPreviewOptions
 
 from app.db import DraftRevision, EventJob, EventRequest, WriteOperation, lock_owner, now
 from app.event_cards import card
@@ -145,6 +145,8 @@ class EventPipeline:
             previous_draft=p.get("parsed"),
         )
         parsed, meta = await self.parser.parse(ctx)
+        if p["write_mode"] == "test" and not parsed["summary"].startswith("[тест]"):
+            parsed["summary"] = "[тест] " + parsed["summary"][:293]
 
         async def save(s, row, data):
             if row.status != "parsing":
@@ -317,6 +319,7 @@ class EventPipeline:
             "chat_id": req.owner_id,
             "text": rendered["text"],
             "reply_markup": InlineKeyboardMarkup.model_validate(rendered["reply_markup"]),
+            "link_preview_options": LinkPreviewOptions(is_disabled=True),
         }
         message_id = req.card_message_id
         if message_id:

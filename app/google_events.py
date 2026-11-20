@@ -154,7 +154,7 @@ class GoogleEvents:
                         continue
                     item = {
                         "calendar": cal["title"],
-                        "title": event.get("summary", "занято")[:160],
+                        "title": (event.get("summary") or "")[:160],
                         "start": busy[0].isoformat(),
                         "end": busy[1].isoformat(),
                     }

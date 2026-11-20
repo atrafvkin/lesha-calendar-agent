@@ -89,6 +89,15 @@
   "events": {
     "heading": "заявка: {summary}",
     "untitled": "новая встреча",
+    "busy_untitled": "занято",
+    "known": {
+      "date": "дата: {value}",
+      "start": "начало: {value}",
+      "end": "окончание: {value}",
+      "duration": "длительность: {value} мин.",
+      "timezone": "часовой пояс: {value}",
+      "calendar": "календарь: {value}"
+    },
     "parsing": "разбираю сообщение…",
     "checking": "проверяю время, календарь и занятость…",
     "writing": "записываю событие. дождись подтверждения google.",

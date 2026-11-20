@@ -8,6 +8,32 @@ def callback(request, action):
     return f"e:{request.id}:{request.revision}:{action}"
 
 
+def known_details(parsed, payload):
+    t = TEXT["events"]["known"]
+    values = {"date": parsed.get("date")}
+    if parsed.get("exact_start"):
+        values["start"] = parsed.get("start_time")
+    if parsed.get("end_time"):
+        values["end"] = " ".join(v for v in (parsed.get("end_date"), parsed["end_time"]) if v)
+    else:
+        values["duration"] = parsed.get("duration_minutes") or payload.get(
+            "default_duration_minutes"
+        )
+    values["timezone"] = (
+        parsed.get("timezone")
+        if parsed.get("timezone_explicit")
+        else payload.get("timezone_snapshot")
+    )
+    selected = next(
+        (c for c in payload.get("calendars", []) if c["id"] == parsed.get("calendar_id")),
+        None,
+    )
+    if selected:
+        values["calendar"] = selected["title"]
+    lines = [t[k].format(value=v) for k, v in values.items() if v is not None]
+    return "\n".join(lines)
+
+
 def card(request, payload):
     t = TEXT["events"]
     rows = []
@@ -28,6 +54,7 @@ def card(request, payload):
         lines = []
         for c in payload.get("conflicts", [])[:8]:
             item = dict(c)
+            item["title"] = item.get("title") or t["busy_untitled"]
             tz = zone(payload["resolved"]["timezone"])
             for field in ("start", "end"):
                 item[field] = (
@@ -62,6 +89,10 @@ def card(request, payload):
         rows.append([button(t["reconcile"], callback(request, "reconcile"))])
     else:
         body = t.get(status, t["parsing"])
+    if parsed and status in ("awaiting", "checking", "conflict", "writing", "uncertain", "error"):
+        details = known_details(parsed, payload)
+        if details:
+            body = details + "\n\n" + body
     if status not in (
         "succeeded",
         "cancelled",
