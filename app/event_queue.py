@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 from sqlalchemy import or_, select
@@ -88,7 +88,7 @@ class Worker:
         try:
             async with asyncio.timeout(85):
                 if (job.kind == "work" and job.attempts > 6) or (
-                    job.kind == "voice" and job.attempts > 3
+                    job.kind in ("voice", "image") and job.attempts > 3
                 ):
                     await self.handler.exhausted(job)
                     repeat = False
@@ -109,7 +109,13 @@ class Worker:
             if saved.lease_token != job.lease_token:
                 return True
             saved.status = "pending" if repeat else "done"
-            saved.run_at = now() + timedelta(seconds=min(60, 2 ** min(saved.attempts, 6)))
+            saved.run_at = (
+                repeat
+                if isinstance(repeat, datetime)
+                else now() + timedelta(seconds=min(60, 2 ** min(saved.attempts, 6)))
+            )
+            if isinstance(repeat, datetime):
+                saved.attempts = max(0, saved.attempts - 1)  # Album wait is not an API attempt.
             saved.last_error = error
             saved.lease_until, saved.lease_token = None, None
         return True

@@ -192,6 +192,16 @@ def simple_answer(parsed, field, text):
         )
         if p.get("recurrence"):
             p["recurrence"] = dict(p["recurrence"], start_mode="not_before")
+    elif field == "end_date" and re.fullmatch(r"\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4}", text):
+        try:
+            day = (
+                datetime.strptime(text, "%d.%m.%Y").date()
+                if "." in text
+                else date.fromisoformat(text)
+            )
+        except ValueError:
+            return None
+        p["end_date"] = day.isoformat()
     elif field == "series_end":
         if not p.get("recurrence"):
             return None

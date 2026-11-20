@@ -59,7 +59,12 @@ def known_details(parsed, payload):
         if recurrence["until_date"]:
             values["until"] = recurrence["until_date"]
     lines = [t[k].format(value=v) for k, v in values.items() if v is not None]
-    if recurrence and recurrence["count"] is None and not recurrence["until_date"]:
+    if (
+        recurrence
+        and recurrence["count"] is None
+        and not recurrence["until_date"]
+        and "until_date" not in payload.get("visual_dates", {}).get("unresolved_dates", [])
+    ):
         lines.append(TEXT["events"]["series_infinite"])
     return "\n".join(lines)
 

@@ -1,5 +1,6 @@
 """An untrusted proposal, never an instruction to write or a Telegram reply."""
 
+import base64
 import json
 from typing import Literal
 
@@ -116,7 +117,7 @@ class ParserContext(BaseModel):
     received_at: AwareDatetime
     reference_at: AwareDatetime | None
     timezone_snapshot: str = Field(max_length=80)
-    source_kind: Literal["text", "forward", "voice"]
+    source_kind: Literal["text", "forward", "voice", "image"]
     origin_kind: Literal["direct", "forward"] | None = None
     default_duration_minutes: int = Field(ge=1, le=1440)
     calendars: list[ParserCalendar] = Field(max_length=50)
@@ -134,24 +135,52 @@ class EventParser:
             data = ParserContext.model_validate(context).model_dump(mode="json")
         except ValidationError:
             raise ParseProblem("invalid_input") from None
-        # No SDK retries: the durable job owns the bounded retry budget.
+        return await self._request(json.dumps(data, ensure_ascii=False), ParsedEvent, PROMPT)
+
+    async def parse_images(self, context, parts, files):
+        from app.image_dates import VISUAL_PROMPT, VisualEvent
+
+        try:
+            data = ParserContext.model_validate(context).model_dump(mode="json")
+            sources = [ImageCaption.model_validate(part).model_dump(mode="json") for part in parts]
+        except ValidationError:
+            raise ParseProblem("invalid_input") from None
+        data["image_sources"] = sources
+        content = [{"type": "input_text", "text": json.dumps(data, ensure_ascii=False)}]
+        for path, info in files:
+            encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+            content.append(
+                {
+                    "type": "input_image",
+                    "image_url": f"data:{info['mime']};base64,{encoded}",
+                    "detail": "high",
+                }
+            )
+        return await self._request(
+            [{"role": "user", "content": content}], VisualEvent, PROMPT + VISUAL_PROMPT
+        )
+
+    async def _request(self, source, schema, instructions):
+        if not self.settings.openai_api_key:
+            raise ParseProblem("not_configured")
+        # The durable job owns the retry budget. Never log SDK exception bodies.
         async with AsyncOpenAI(
             api_key=self.settings.openai_api_key.get_secret_value(),
-            timeout=35,
+            timeout=40,
             max_retries=0,
         ) as client:
             try:
                 result = await client.responses.parse(
                     model=self.settings.openai_model,
-                    instructions=PROMPT,
-                    input=json.dumps(data, ensure_ascii=False),
-                    text_format=ParsedEvent,
+                    instructions=instructions,
+                    input=source,
+                    text_format=schema,
                     reasoning={"effort": "low"},
-                    max_output_tokens=1400,
+                    max_output_tokens=2200 if schema.__name__ == "VisualEvent" else 1400,
                     store=False,
                 )
-            except APIError as exc:
-                raise ParseProblem("api_error") from exc
+            except (APIError, ValidationError):
+                raise ParseProblem("api_error") from None
         if result.status != "completed" or result.output_parsed is None:
             raise ParseProblem("incomplete_or_refused")
         usage = result.usage.model_dump() if result.usage else {}
@@ -160,3 +189,11 @@ class EventParser:
             "response_id": result.id,
             "usage": usage,
         }
+
+
+class ImageCaption(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    caption: str = Field(max_length=4000)
+    received_at: AwareDatetime
+    reference_at: AwareDatetime | None
+    origin_kind: Literal["direct", "forward"]

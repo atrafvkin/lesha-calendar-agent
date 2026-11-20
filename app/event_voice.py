@@ -5,6 +5,7 @@ import asyncio
 from app.db import DraftRevision, WriteOperation
 from app.event_queue import enqueue
 from app.event_rules import simple_answer, unsupported_source
+from app.image_dates import clear_visual_answer
 from app.voice import MAX_CALLS, VoiceProblem, spoken_time, temporary_audio, validate_transcript
 
 
@@ -106,6 +107,7 @@ class VoicePipeline:
                     spoken_time(text) if item["field"] == "time" else text,
                 )
                 if answer:
+                    clear_visual_answer(data, item["field"])
                     data["parsed"], row.status, row.awaiting_field = answer, "checking", None
                     s.add(
                         DraftRevision(

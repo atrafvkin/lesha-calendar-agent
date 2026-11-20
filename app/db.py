@@ -136,6 +136,13 @@ class EventJob(Base):
     last_error: Mapped[str | None] = mapped_column(String(40))
 
 
+class ImageGroup(Base):
+    __tablename__ = "image_groups"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    request_id: Mapped[str] = mapped_column(ForeignKey("event_requests.id"), index=True)
+    batch_index: Mapped[int] = mapped_column(Integer)
+
+
 def make_database(url):
     engine = create_async_engine(
         url,

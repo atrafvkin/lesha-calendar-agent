@@ -14,8 +14,10 @@ from app.db import (
     lock_owner,
     now,
 )
+from app.event_images_inbox import ImageInbox
 from app.event_queue import enqueue, notice
 from app.event_rules import simple_answer, unsupported_source
+from app.image_dates import clear_visual_answer
 from app.security import authorized
 from app.voice import MAX_VOICES, SIMPLE_FIELDS, VoiceProblem, source_metadata, voice_metadata
 
@@ -25,6 +27,7 @@ TERMINAL = ("succeeded", "cancelled", "unsupported")
 class EventFlow:
     def __init__(self, settings, sessions, vault):
         self.settings, self.sessions, self.vault = settings, sessions, vault
+        self.images = ImageInbox(self)
 
     async def changed(self, s, req, payload, work=False):
         payload.pop("transcript_page", None)
@@ -152,6 +155,8 @@ class EventFlow:
                 .order_by(EventRequest.created_at.desc())
                 .limit(1)
             )
+            if await self.images.continuation(s, owner, update):
+                return True
             pending_write = await s.get(WriteOperation, active.id) if active else None
             if active and (
                 active.status in ("writing", "uncertain")
@@ -181,6 +186,9 @@ class EventFlow:
                 if not text:
                     await notice(s, self.vault, update.update_id, owner.id, "new_prompt")
                     return True
+            if msg.photo or msg.document or msg.media_group_id:
+                await self.images.accept(s, owner, update, active)
+                return True
             if msg.voice and not msg.caption:
                 await self.accept_voice(s, owner, update, active)
                 return True
@@ -208,6 +216,8 @@ class EventFlow:
                     and msg.reply_to_message.message_id == active.card_message_id
                 )
                 if active.status == "awaiting" and (answer or replies):
+                    if answer:
+                        clear_visual_answer(p, active.awaiting_field)
                     active.revision += 1
                     active.awaiting_field = None
                     p.pop("approved_conflicts", None)
@@ -215,6 +225,15 @@ class EventFlow:
                         p["parsed"], active.status = answer, "checking"
                     elif active.parse_calls < 3:
                         p["clarification"] = text
+                        if p.get("image_batches"):
+                            p["clarification_context"] = {
+                                k: v
+                                for k, v in source_metadata(
+                                    msg, now(), p["timezone_snapshot"]
+                                ).items()
+                                if k
+                                in ("received_at", "reference_at", "source_kind", "origin_kind")
+                            }
                         active.status = "parsing"
                     else:
                         p.update(error="parse_limit", retryable=False)
@@ -325,6 +344,13 @@ class EventFlow:
                 p["parsed"]["end_time"], p["parsed"]["end_date"] = None, None
             req.status, req.awaiting_field, p["reason"] = "awaiting", "time", "time"
         elif action == "retry" and req.status == "error" and p.get("retryable") and not operation:
+            if p.get("image_error"):
+                req.revision += 1
+                req.status = "image_parsing"
+                p["callback_id"] = cb.id
+                await self.changed(s, req, p)
+                await enqueue(s, req, "image")
+                return
             if p.get("voice_error"):
                 req.revision += 1
                 req.status = "transcribing"

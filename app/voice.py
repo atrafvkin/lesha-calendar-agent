@@ -21,7 +21,7 @@ MAX_SECONDS = 300
 MAX_TEXT = 4000
 MAX_VOICES = 6
 MAX_CALLS = 2
-SIMPLE_FIELDS = {"time", "date", "timezone", "series_end", "series_days"}
+SIMPLE_FIELDS = {"time", "date", "end_date", "timezone", "series_end", "series_days"}
 TEMP_DIR = Path(tempfile.gettempdir()) / "lesha-calendar-voice"
 
 

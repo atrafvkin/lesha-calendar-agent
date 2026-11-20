@@ -80,3 +80,5 @@ http слушает `0.0.0.0:$PORT`. production запускается из dock
 - [решения](docs/decisions.md)
 - [план этапов](docs/roadmap.md)
 - [отчёт этапа 1](docs/stage-01-report.md)
+
+изображения (этап 4b): `IMAGE_ENABLED=true` включает photo, jpeg/png/webp documents и альбомы до 5 изображений. `gpt-6-luna` читает изображения напрямую, caption помогает выбрать календарь. «завтра» внутри скриншота требует видимой исходной даты или уточнения полной даты. архитектура и лимиты: `docs/stage-04b-plan.md`; фактический выпуск: `docs/stage-04b-report.md`. pdf/heic/анимации/ссылки пока не поддерживаются.

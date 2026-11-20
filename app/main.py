@@ -18,6 +18,7 @@ from app.event_pipeline import EventPipeline
 from app.event_queue import Worker
 from app.google import GoogleProblem, GoogleService
 from app.google_events import GoogleEvents
+from app.images import clean_orphan_images
 from app.parser import EventParser
 from app.security import Vault, valid_secret
 from app.telegram_ui import TEXT, TelegramUI
@@ -69,6 +70,7 @@ def create_app(settings=None, bot_override=None):
     @asynccontextmanager
     async def lifespan(app):
         clean_orphan_audio()
+        clean_orphan_images(max_age=0)  # Local files from a dead process; no workers yet.
         # Seed only missing owner. A deploy never resets saved preferences.
         async with sessions.begin() as session:
             await ensure_owner(session, settings.owner_telegram_id)

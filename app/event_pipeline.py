@@ -9,21 +9,25 @@ from aiogram.types import InlineKeyboardMarkup, LinkPreviewOptions
 from app.db import DraftRevision, EventJob, EventRequest, WriteOperation, lock_owner, now
 from app.event_cards import card
 from app.event_flow import TERMINAL
+from app.event_images import ImagePipeline
 from app.event_queue import enqueue
 from app.event_rules import NeedsField, recurrence_hint, resolve_draft
 from app.event_voice import VoicePipeline
 from app.google import GoogleProblem
 from app.google_events import confirmed_result, event_body
+from app.image_dates import guard_text_clarification
+from app.images import ImageService
 from app.parser import ParseProblem
 from app.telegram_ui import TEXT
 from app.voice import VoiceService
 
 
 class EventPipeline:
-    def __init__(self, settings, sessions, vault, bot, parser, events, voice=None):
+    def __init__(self, settings, sessions, vault, bot, parser, events, voice=None, images=None):
         self.settings, self.sessions, self.vault = settings, sessions, vault
         self.bot, self.parser, self.events = bot, parser, events
         self.voice = VoicePipeline(self, voice or VoiceService(settings, bot))
+        self.images = ImagePipeline(self, images or ImageService(bot))
 
     async def exhausted(self, job):
         async with self.sessions() as s:
@@ -90,6 +94,12 @@ class EventPipeline:
         req, p = await self.snapshot(job)
         if req is None:
             return False
+        if job.kind == "image":
+            return (
+                await self.images.parse(job, req, p)
+                if req.status in ("image_collecting", "image_parsing")
+                else False
+            )
         if job.kind == "voice":
             return (
                 await self.voice.transcribe(job, req, p) if req.status == "transcribing" else False
@@ -157,6 +167,7 @@ class EventPipeline:
         )
         ctx.update(p.get("clarification_context", {}))
         parsed, meta = await self.parser.parse(ctx)
+        unresolved_visual = guard_text_clarification(parsed, p, ctx)
         if parsed["intent"] == "single" and recurrence_hint(p["text"]):
             parsed["intent"] = "unsupported"
         if p["write_mode"] == "test" and not parsed["summary"].startswith("[тест]"):
@@ -166,6 +177,8 @@ class EventPipeline:
             if row.status != "parsing":
                 return
             data.update(parsed=parsed, usage=meta, parsed_source_text=ctx["text"])
+            if data.get("visual_dates"):
+                data["visual_dates"]["unresolved_dates"] = unresolved_visual
             data.pop("transcript_page", None)
             data.update(
                 parsed_reference_at=ctx["reference_at"], parsed_origin_kind=ctx.get("origin_kind")
@@ -204,6 +217,14 @@ class EventPipeline:
         account, calendars = await self.events.fresh_calendars(p.get("account"))
         writable = self.events.writable(calendars)
         try:
+            unresolved = p.get("visual_dates", {}).get("unresolved_dates", [])
+            if p["parsed"]["intent"] in ("single", "recurring"):
+                if "date" in unresolved:
+                    raise NeedsField("date", "full_date")
+                if "until_date" in unresolved:
+                    raise NeedsField("series_end", "series_end")
+                if "end_date" in unresolved:
+                    raise NeedsField("end_date", "end_date")
             draft = resolve_draft(p["parsed"], p, writable)
         except NeedsField as exc:
             if operation:
