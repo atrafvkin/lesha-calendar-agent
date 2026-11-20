@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import select
 
-from app.db import DraftRevision, EventRequest, ImageGroup, Owner, WriteOperation, now
+from app.db import DraftRevision, EventJob, EventRequest, ImageGroup, Owner, WriteOperation, now
 from app.event_cards import callback, card
 from app.event_flow import EventFlow
 from app.event_pipeline import EventPipeline
@@ -51,6 +51,8 @@ async def ready_album(h):
         p = h.vault.open_json(row.payload_cipher)
         p["image_batches"][-1]["ready_at"] = (now() - timedelta(seconds=1)).isoformat()
         row.payload_cipher = h.vault.seal_json(p)
+        job = await s.get(EventJob, f"{row.id}:{row.revision}:image")
+        job.run_at = now()
 
 
 @pytest.mark.parametrize("forward", [False, True])
