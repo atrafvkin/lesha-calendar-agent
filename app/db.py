@@ -1,0 +1,109 @@
+from datetime import UTC, datetime
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+def now():
+    return datetime.now(UTC)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Owner(Base):
+    __tablename__ = "owners"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    timezone: Mapped[str] = mapped_column(String(80), default="Europe/Moscow")
+    default_duration_minutes: Mapped[int] = mapped_column(Integer, default=60)
+    morning_time: Mapped[str] = mapped_column(String(5), default="07:00")
+    conflict_policy: Mapped[str] = mapped_column(String(40), default="ask_before_create")
+    edit_calendar_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    edit_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class GoogleConnection(Base):
+    __tablename__ = "google_connections"
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owners.id"), primary_key=True)
+    status: Mapped[str] = mapped_column(String(30), default="not_connected")
+    account_calendar_id: Mapped[str | None] = mapped_column(Text)
+    access_cipher: Mapped[str | None] = mapped_column(Text)
+    refresh_cipher: Mapped[str | None] = mapped_column(Text)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    granted_scopes: Mapped[str] = mapped_column(Text, default="")
+    last_error: Mapped[str | None] = mapped_column(String(40))
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Calendar(Base):
+    __tablename__ = "calendars"
+    __table_args__ = (UniqueConstraint("owner_id", "account_id", "google_id"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owners.id"), index=True)
+    account_id: Mapped[str] = mapped_column(Text)
+    google_id: Mapped[str] = mapped_column(Text)
+    title: Mapped[str] = mapped_column(Text)
+    access_role: Mapped[str] = mapped_column(String(30))
+    google_description: Mapped[str] = mapped_column(Text, default="")
+    section: Mapped[str] = mapped_column(String(30), default="unconfigured")
+    busy: Mapped[bool] = mapped_column(Boolean, default=False)
+    notify_changes: Mapped[bool] = mapped_column(Boolean, default=False)
+    purpose: Mapped[str] = mapped_column(String(300), default="")
+    available: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class OAuthState(Base):
+    __tablename__ = "oauth_states"
+    state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owners.id"))
+    verifier_cipher: Mapped[str] = mapped_column(Text)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class TelegramUpdate(Base):
+    __tablename__ = "telegram_updates"
+    update_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owners.id"))
+    status: Mapped[str] = mapped_column(String(20), default="prepared")
+    response_cipher: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sent_message_id: Mapped[int | None] = mapped_column(BigInteger)
+
+
+def make_database(url):
+    engine = create_async_engine(
+        url,
+        pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=2,
+        connect_args={"connect_timeout": 5},
+        hide_parameters=True,
+    )
+    return engine, async_sessionmaker(engine, expire_on_commit=False)
+
+
+async def lock_owner(session, owner_id):
+    # Same lock order across webhook, OAuth callback and refresh; works across replicas.
+    await session.execute(text("SELECT pg_advisory_xact_lock(:owner)"), {"owner": owner_id})
+
+
+async def ensure_owner(session, owner_id):
+    from sqlalchemy.dialects.postgresql import insert
+
+    await session.execute(insert(Owner).values(id=owner_id).on_conflict_do_nothing())
+    return await session.get(Owner, owner_id)

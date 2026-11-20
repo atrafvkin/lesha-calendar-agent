@@ -1,0 +1,156 @@
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+
+from aiogram import Bot
+from aiogram.types import BotCommand, Update
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import ValidationError
+from sqlalchemy import text
+
+from app.config import Settings
+from app.db import ensure_owner, lock_owner, make_database
+from app.google import GoogleProblem, GoogleService
+from app.security import Vault, valid_secret
+from app.telegram_ui import TEXT, TelegramUI
+
+logger = logging.getLogger("lesha")
+
+
+def create_app(settings=None, bot_override=None):
+    settings = settings or Settings()
+    engine, sessions = make_database(settings.sql_url)
+    vault = Vault(settings.token_encryption_key.get_secret_value())
+    google = GoogleService(settings, vault)
+    bot = bot_override or (
+        Bot(settings.bot_token.get_secret_value()) if settings.bot_token else None
+    )
+    ui = TelegramUI(settings, sessions, google, vault, bot)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        # Seed only missing owner. A deploy never resets saved preferences.
+        async with sessions.begin() as session:
+            await ensure_owner(session, settings.owner_telegram_id)
+        if bot and not bot_override:
+            await bot.set_my_name(name=TEXT["bot_name"])
+            await bot.set_my_commands(
+                [
+                    BotCommand(command="start", description=TEXT["command_start"]),
+                    BotCommand(command="menu", description=TEXT["labels"]["menu"]),
+                ]
+            )
+            await bot.set_webhook(
+                settings.public_base_url + "/telegram/webhook",
+                secret_token=settings.webhook_secret.get_secret_value(),
+                allowed_updates=["message", "callback_query"],
+                drop_pending_updates=False,
+                max_connections=1,
+            )
+            logger.info("telegram webhook configured")
+        else:
+            logger.info("http foundation started; telegram configuration pending")
+        yield
+        if bot and not bot_override:
+            await bot.session.close()
+        await engine.dispose()
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.sessions, app.state.google, app.state.ui = sessions, google, ui
+
+    @app.middleware("http")
+    async def safe_errors(request, call_next):
+        try:
+            return await call_next(request)
+        except Exception as exc:
+            logger.error("request failed: %s", type(exc).__name__)
+            return JSONResponse({"status": "error"}, status_code=503)
+
+    @app.get("/health")
+    async def health():
+        return {"status": "ok"}
+
+    @app.get("/ready")
+    async def ready():
+        try:
+            async with asyncio.timeout(5), engine.connect() as conn:
+                await conn.execute(text("SELECT 1"))
+                revision = await conn.scalar(text("SELECT version_num FROM alembic_version"))
+                if not revision:
+                    raise RuntimeError("migrations required")
+        except Exception:
+            return JSONResponse({"status": "unavailable"}, status_code=503)
+        return {"status": "ready"}
+
+    @app.post("/telegram/webhook")
+    async def webhook(request: Request):
+        if not valid_secret(
+            request.headers.get("X-Telegram-Bot-Api-Secret-Token", ""),
+            settings.webhook_secret.get_secret_value(),
+        ):
+            return JSONResponse({"status": "forbidden"}, status_code=403)
+        if not bot:
+            return JSONResponse({"status": "unavailable"}, status_code=503)
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw.extend(chunk)
+            if len(raw) > 1_000_000:
+                return JSONResponse({"status": "too_large"}, status_code=413)
+        try:
+            update = Update.model_validate_json(raw)
+        except ValidationError:
+            return JSONResponse({"status": "invalid"}, status_code=400)
+        try:
+            async with asyncio.timeout(50):
+                await ui.handle(update)
+        except Exception as exc:
+            logger.error("telegram update failed: %s", type(exc).__name__)
+            return JSONResponse({"status": "retry"}, status_code=503)
+        return {"ok": True}
+
+    def oauth_page(key, code=200):
+        return HTMLResponse(
+            '<!doctype html><html lang="ru"><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width">'
+            "<title>календарь лёши</title><p>" + TEXT[key] + "</p></html>",
+            status_code=code,
+            headers={
+                "Cache-Control": "no-store",
+                "Referrer-Policy": "no-referrer",
+                "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+            },
+        )
+
+    @app.get("/oauth/google/callback")
+    async def callback(request: Request):
+        if not settings.google_configured:
+            return oauth_page("oauth_failed", 503)
+        state = request.query_params.get("state", "")
+        try:
+            async with sessions.begin() as session:
+                await lock_owner(session, settings.owner_telegram_id)
+                verifier = await google.consume_state(session, state)
+        except GoogleProblem:
+            return oauth_page("oauth_invalid", 400)
+        # State consumption is committed before code exchange, including cancellation/failure.
+        async with sessions.begin() as session:
+            await lock_owner(session, settings.owner_telegram_id)
+            conn = await google.connection(session)
+            if request.query_params.get("error"):
+                conn.status, conn.last_error = "reauthorize", "consent_denied"
+                return oauth_page("oauth_denied", 400)
+            code = request.query_params.get("code", "")
+            if not code or len(code) > 4096:
+                conn.status, conn.last_error = "reauthorize", "missing_code"
+                return oauth_page("oauth_failed", 400)
+            try:
+                token = await google.exchange_code(code, verifier)
+                calendars = await google.fetch_calendars(token["access_token"])
+                await google.save_tokens(session, token, calendars)
+            except GoogleProblem as exc:
+                conn.status, conn.last_error = "reauthorize", exc.kind
+                return oauth_page("oauth_failed", 400)
+        return oauth_page("oauth_success")
+
+    return app

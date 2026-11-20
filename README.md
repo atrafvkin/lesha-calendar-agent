@@ -1,0 +1,57 @@
+# календарь лёши
+
+личный telegram-бот для одного подтверждённого владельца. этап 1: меню, серверный google oauth, реестр календарей и постоянные настройки в postgresql.
+
+создание событий, gpt, сводки, push/sync и напоминания не реализованы и не запускаются. ключ openai не нужен. текущее состояние внешних подключений: [отчёт](docs/stage-01-report.md).
+
+## ресурсы
+
+- [приватный репозиторий](https://github.com/atrafvkin/lesha-calendar-agent)
+- [railway](https://railway.com/project/046e96d1-5f6d-4bee-b6e1-da8b72eb55ee)
+- [https /health](https://lesha-calendar-agent-production.up.railway.app/health)
+- [https /ready](https://lesha-calendar-agent-production.up.railway.app/ready)
+- [google cloud](https://console.cloud.google.com/apis/dashboard?project=charming-mile-515312-u7)
+
+## локальная проверка
+
+python 3.12, uv 0.11.4. все версии и хеши пакетов закреплены в `uv.lock`. глобальные npm-пакеты не нужны.
+
+```sh
+uv sync --frozen
+uv run ruff check .
+uv run ruff format --check .
+uv run pytest -q
+```
+
+без `TEST_DATABASE_URL` интеграционные тесты честно пропускаются. в github actions запускается отдельный postgres 18, интеграционные тесты, повторная миграция, сравнение схемы и сборка docker. тесты создают уникальные временные схемы только в явно переданной тестовой базе.
+
+```sh
+export TEST_DATABASE_URL='postgresql://postgres:test-only@localhost:5432/calendar_test'
+uv run pytest -q
+uv run python scripts/check_migrations.py
+```
+
+## запуск
+
+переменные из [описания окружения](docs/environment.md) задаются в локальном `.env` или railway variables. `.env` и `.secrets/` не отслеживаются. не копировать production webhook на другой бот и не запускать локальную копию с production токеном.
+
+```sh
+uv run alembic upgrade head
+uv run python -m app
+```
+
+http слушает `0.0.0.0:$PORT`. production запускается из docker. локальный компьютер не участвует в обработке.
+
+## деплой
+
+ветка `main` приватного репозитория подключается к отдельному railway-сервису. `railway.json` задаёт dockerfile, pre-deploy `timeout 120 alembic upgrade head`, `/ready` и постоянный перезапуск. дополнительный лимит railway pre-deploy: 150 секунд. ошибка миграции прерывает выпуск.
+
+порядок: postgres и volume, переменные, домен, точный redirect google, bot token, деплой, согласие google из кнопки telegram. каждый старт повторяет только регистрацию webhook своего бота, команды и имя. polling отсутствует. без bot token работает только http-основа, webhook отвечает 503 с правильным секретом: это не считается готовым telegram-ботом.
+
+## дальнейшая работа
+
+- [требования](docs/product-spec.md)
+- [архитектура](docs/architecture.md)
+- [решения](docs/decisions.md)
+- [план этапов](docs/roadmap.md)
+- [отчёт этапа 1](docs/stage-01-report.md)

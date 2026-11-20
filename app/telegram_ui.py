@@ -1,0 +1,266 @@
+import json
+import math
+from datetime import timedelta
+from pathlib import Path
+
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.types import InlineKeyboardMarkup, Update
+from sqlalchemy import select
+
+from app.db import Calendar, OAuthState, TelegramUpdate, ensure_owner, lock_owner, now
+from app.google import GoogleProblem
+from app.rules import Section, UserRules
+from app.security import authorized
+
+TEXT = json.loads(Path(__file__).with_name("messages.json").read_text())
+LABEL = TEXT["labels"]
+
+
+def button(label, data):
+    return {"text": label, "callback_data": data}
+
+
+def nav(back="menu"):
+    return [button(LABEL["back"], back), button(LABEL["menu"], "menu")]
+
+
+def menu():
+    return [[button(LABEL[k], k)] for k in ("google", "calendars", "timezone", "status")]
+
+
+def view(text, rows=None):
+    return {"text": text, "reply_markup": {"inline_keyboard": rows or [nav()]}}
+
+
+class TelegramUI:
+    def __init__(self, settings, sessions, google, vault, bot):
+        self.settings, self.sessions, self.google = settings, sessions, google
+        self.vault, self.bot = vault, bot
+
+    async def handle(self, update: Update):
+        if not authorized(update, self.settings.owner_telegram_id):
+            return
+        # Settings/action + outbox are committed atomically, before any Telegram request.
+        async with self.sessions.begin() as session:
+            await lock_owner(session, self.settings.owner_telegram_id)
+            owner = await ensure_owner(session, self.settings.owner_telegram_id)
+            saved = await session.get(TelegramUpdate, update.update_id)
+            if saved is None:
+                response = await self.render(session, owner, update)
+                cb = update.callback_query
+                response["chat_id"] = owner.id
+                response["edit_message_id"] = cb.message.message_id if cb else None
+                response["callback_id"] = cb.id if cb else None
+                saved = TelegramUpdate(
+                    update_id=update.update_id,
+                    owner_id=owner.id,
+                    status="prepared",
+                    response_cipher=self.vault.seal_json(response),
+                )
+                session.add(saved)
+        await self.deliver(update.update_id)
+
+    async def deliver(self, update_id):
+        # Lock the outbox row through the network call. A crash leaves it prepared.
+        async with self.sessions.begin() as session:
+            saved = await session.get(TelegramUpdate, update_id, with_for_update=True)
+            if saved.status == "completed":
+                return
+            response = self.vault.open_json(saved.response_cipher)
+            markup = InlineKeyboardMarkup.model_validate(response["reply_markup"])
+            if response["callback_id"]:
+                try:
+                    await self.bot.answer_callback_query(response["callback_id"])
+                except TelegramBadRequest:
+                    pass  # Callback acknowledgement expires; the action is still durable.
+            kwargs = {
+                "chat_id": response["chat_id"],
+                "text": response["text"],
+                "reply_markup": markup,
+            }
+            if response["edit_message_id"]:
+                try:
+                    await self.bot.edit_message_text(
+                        message_id=response["edit_message_id"], **kwargs
+                    )
+                except TelegramBadRequest as exc:
+                    if "message is not modified" not in str(exc).lower():
+                        raise
+                saved.sent_message_id = response["edit_message_id"]
+            else:
+                sent = await self.bot.send_message(**kwargs)
+                saved.sent_message_id = sent.message_id
+            saved.status, saved.completed_at = "completed", now()
+
+    async def calendar(self, session, owner, identifier):
+        try:
+            cal_id = int(identifier)
+        except ValueError:
+            return None
+        cal = await session.get(Calendar, cal_id)
+        if not cal or cal.owner_id != owner.id or not cal.available:
+            return None
+        return cal
+
+    async def render(self, session, owner, update):
+        cb = update.callback_query
+        data = cb.data if cb else None
+        message = update.message
+        text = message.text if message else ""
+        if text and text.split()[0].split("@")[0] in ("/start", "/menu"):
+            data = "menu"
+        if data:
+            owner.edit_calendar_id = None
+            owner.edit_expires_at = None
+        if data == "menu":
+            return view(TEXT["menu"], menu())
+        if data == "google":
+            try:
+                url = await self.google.authorization_url(session)
+            except GoogleProblem as exc:
+                return view(TEXT["google_errors"][exc.kind])
+            return view(TEXT["google_link"], [[{"text": LABEL["authorize"], "url": url}], nav()])
+        if data == "status":
+            conn = await self.google.connection(session)
+            state = conn.status if self.settings.google_configured else "not_configured"
+            if state == "pending":
+                active = await session.scalar(
+                    select(OAuthState.state_hash)
+                    .where(
+                        OAuthState.owner_id == owner.id,
+                        OAuthState.consumed_at.is_(None),
+                        OAuthState.expires_at > now(),
+                    )
+                    .limit(1)
+                )
+                if not active:
+                    state = "reauthorize"
+            result = TEXT["status"].format(
+                google=TEXT["google_states"][state],
+                timezone=owner.timezone,
+                duration=owner.default_duration_minutes,
+                morning=owner.morning_time,
+            )
+            if self.settings.google_consent_mode == "testing":
+                result += TEXT["status_testing"]
+            elif self.settings.google_consent_mode != "production":
+                result += TEXT["status_unknown"]
+            return view(result)
+        if data == "timezone":
+            return view(
+                TEXT["timezone"].format(timezone=owner.timezone),
+                [[button(city, "tz:" + zone)] for zone, city in TEXT["timezones"].items()]
+                + [nav()],
+            )
+        if data and data.startswith("tz:"):
+            zone = data[3:]
+            if zone not in TEXT["timezones"]:
+                return view(TEXT["invalid_button"])
+            owner.timezone = UserRules(timezone=zone).timezone
+            return view(TEXT["timezone_saved"].format(timezone=zone), [nav("timezone")])
+        if data and (data == "calendars" or data == "refresh" or data.startswith("page:")):
+            if data in ("calendars", "refresh"):
+                try:
+                    await self.google.sync(session)
+                except GoogleProblem as exc:
+                    return view(
+                        TEXT["google_errors"].get(
+                            exc.kind, TEXT["google_errors"]["temporary_error"]
+                        ),
+                        [[button(LABEL["google"], "google")], nav()],
+                    )
+            page = int(data[5:]) if data.startswith("page:") and data[5:].isdigit() else 0
+            return await self.calendar_list(session, owner, page)
+        if data and data.startswith("cal:"):
+            cal = await self.calendar(session, owner, data[4:])
+            return self.calendar_card(cal) if cal else view(TEXT["unavailable"])
+        if data and data.startswith(("section:", "busy:", "notify:", "purpose:")):
+            parts = data.split(":")
+            cal = await self.calendar(session, owner, parts[1])
+            if not cal:
+                return view(TEXT["unavailable"])
+            if parts[0] == "section" and len(parts) == 3 and parts[2] in Section:
+                cal.section = parts[2]
+                # Section assignment supplies defaults; the busy toggle remains independent.
+                cal.busy = cal.section == "mine"
+            elif parts[0] in ("busy", "notify") and len(parts) == 3 and parts[2] in ("0", "1"):
+                setattr(cal, "busy" if parts[0] == "busy" else "notify_changes", parts[2] == "1")
+            elif parts[0] == "purpose":
+                owner.edit_calendar_id = cal.id
+                owner.edit_expires_at = now() + timedelta(minutes=15)
+                return view(TEXT["purpose_prompt"], [nav("cal:" + str(cal.id))])
+            else:
+                return view(TEXT["invalid_button"])
+            return self.calendar_card(cal)
+        if not data and owner.edit_calendar_id and owner.edit_expires_at > now():
+            cal = await self.calendar(session, owner, str(owner.edit_calendar_id))
+            if not cal:
+                owner.edit_calendar_id = None
+                return view(TEXT["unavailable"])
+            if not text or not text.strip() or len(text.strip()) > 300:
+                return view(TEXT["purpose_invalid"], [nav("cal:" + str(cal.id))])
+            cal.purpose = "" if text.strip() == "-" else text.strip()
+            owner.edit_calendar_id, owner.edit_expires_at = None, None
+            return self.calendar_card(cal)
+        return view(TEXT["invalid_button"] if data else TEXT["future"])
+
+    async def calendar_list(self, session, owner, page=0):
+        calendars = (
+            await session.scalars(
+                select(Calendar)
+                .where(Calendar.owner_id == owner.id, Calendar.available.is_(True))
+                .order_by(Calendar.id)
+            )
+        ).all()
+        pages = max(1, math.ceil(len(calendars) / 8))
+        page = max(0, min(page, pages - 1))
+        rows = [
+            [button(f"{c.title[:40]} · {TEXT['sections'][c.section]}", f"cal:{c.id}")]
+            for c in calendars[page * 8 : (page + 1) * 8]
+        ]
+        paging = []
+        if page:
+            paging.append(button(LABEL["previous"], f"page:{page - 1}"))
+        if page + 1 < pages:
+            paging.append(button(LABEL["next"], f"page:{page + 1}"))
+        if paging:
+            rows.append(paging)
+        rows += [[button(LABEL["refresh"], "refresh")], nav()]
+        return view(
+            TEXT["calendars"].format(page=page + 1, pages=pages) if calendars else TEXT["empty"],
+            rows,
+        )
+
+    def calendar_card(self, cal):
+        rows = [
+            [button(label, f"section:{cal.id}:{section}")]
+            for section, label in TEXT["sections"].items()
+            if section != "unconfigured"
+        ]
+        rows += [
+            [
+                button(
+                    LABEL["busy"] + ": " + LABEL["yes" if cal.busy else "no"],
+                    f"busy:{cal.id}:{int(not cal.busy)}",
+                )
+            ],
+            [
+                button(
+                    LABEL["notify"] + ": " + LABEL["yes" if cal.notify_changes else "no"],
+                    f"notify:{cal.id}:{int(not cal.notify_changes)}",
+                )
+            ],
+            [button(LABEL["purpose"], f"purpose:{cal.id}")],
+            nav("page:0"),
+        ]
+        return view(
+            TEXT["calendar"].format(
+                title=cal.title[:500],
+                role=TEXT["roles"].get(cal.access_role, cal.access_role),
+                section=TEXT["sections"][cal.section],
+                busy=LABEL["yes" if cal.busy else "no"],
+                notify=LABEL["yes" if cal.notify_changes else "no"],
+                purpose=cal.purpose or LABEL["unset"],
+            ),
+            rows,
+        )
