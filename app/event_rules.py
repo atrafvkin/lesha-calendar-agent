@@ -1,0 +1,179 @@
+"""Deterministic validation of untrusted parser proposals."""
+
+import re
+from datetime import UTC, date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+
+class NeedsField(Exception):
+    def __init__(self, field, reason=None):
+        self.field, self.reason = field, reason or field
+        super().__init__(self.reason)
+
+
+def zone(value):
+    if re.fullmatch(r"[+-]\d{2}:\d{2}", value):
+        hours, minutes = map(int, value[1:].split(":"))
+        if hours > 14 or minutes > 59 or (hours == 14 and minutes):
+            raise ValueError("invalid offset")
+        return timezone(timedelta(minutes=(hours * 60 + minutes) * (-1 if value[0] == "-" else 1)))
+    return ZoneInfo(value)
+
+
+def local_instant(day, clock, tz):
+    # Round-trip each fold: zero valid instants = DST gap, two = ambiguous fold.
+    naive = datetime.combine(date.fromisoformat(day), time.fromisoformat(clock))
+    if naive.tzinfo or not re.fullmatch(r"\d{2}:\d{2}", clock):
+        raise ValueError("expected local HH:MM")
+    instants = {
+        naive.replace(tzinfo=tz, fold=fold).astimezone(UTC)
+        for fold in (0, 1)
+        if naive.replace(tzinfo=tz, fold=fold).astimezone(UTC).astimezone(tz).replace(tzinfo=None)
+        == naive
+    }
+    if len(instants) != 1:
+        raise NeedsField("timezone", "dst")
+    return instants.pop().astimezone(tz)
+
+
+def unsupported_source(text):
+    if re.search(r"https?://|www\.", text, re.I):
+        return "unsupported"
+    if re.search(
+        r"\b(кажд[а-яё]*|ежедневно|еженедельно|ежемесячно|every|weekly|daily|rrule)\b", text, re.I
+    ):
+        return "recurring"
+    return None
+
+
+def resolve_draft(parsed, context, calendars):
+    """Returns validated instants or a concrete clarification, never a guessed date."""
+    if parsed["intent"] != "single":
+        raise NeedsField("unsupported", parsed["intent"])
+    if not parsed["summary"].strip():
+        raise NeedsField("summary")
+    if parsed.get("ambiguities"):
+        code = parsed["ambiguities"][0]
+        if "calendar" not in code:
+            raise NeedsField("timezone" if "zone" in code else "date", "ambiguity")
+    if not parsed["date"] or parsed["date_precision"] in ("unknown", "yearless"):
+        raise NeedsField("date", "full_date")
+    if (
+        parsed["date_precision"] == "relative"
+        and context["source_kind"] == "forward"
+        and not context.get("reference_at")
+    ):
+        raise NeedsField("date", "forward_date")
+    try:
+        day = date.fromisoformat(parsed["date"])
+    except ValueError:
+        raise NeedsField("date", "invalid_date") from None
+    if parsed["weekday"] is not None and day.weekday() != parsed["weekday"]:
+        raise NeedsField("date", "weekday")
+    if not parsed["start_time"] or not parsed["exact_start"]:
+        raise NeedsField("time", "exact_time")
+    tz_name = parsed["timezone"] if parsed["timezone_explicit"] else context["timezone_snapshot"]
+    try:
+        tz = zone(tz_name or "")
+    except (ValueError, ZoneInfoNotFoundError):
+        raise NeedsField("timezone") from None
+    try:
+        start = local_instant(parsed["date"], parsed["start_time"], tz)
+        if parsed["end_time"]:
+            end = local_instant(parsed["end_date"] or parsed["date"], parsed["end_time"], tz)
+            duration_source = "explicit"
+        else:
+            duration = parsed["duration_minutes"]
+            if duration is None:
+                duration = context["default_duration_minutes"]
+                duration_source = "default"
+            else:
+                duration_source = "explicit"
+            if not 1 <= duration <= 1440:
+                raise NeedsField("time", "duration")
+            end = (start.astimezone(UTC) + timedelta(minutes=duration)).astimezone(tz)
+    except ValueError:
+        raise NeedsField("time", "invalid_time") from None
+    if end.astimezone(UTC) <= start.astimezone(UTC):
+        raise NeedsField("time", "end_before_start")
+    if (end.astimezone(UTC) - start.astimezone(UTC)) > timedelta(days=7):
+        raise NeedsField("time", "duration")
+    if start <= datetime.fromisoformat(context["received_at"]):
+        raise NeedsField("date", "past")
+    if parsed["calendar_id"] not in {c["id"] for c in calendars}:
+        raise NeedsField("calendar")
+    return {
+        "summary": parsed["summary"].strip(),
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "timezone": tz_name,
+        "duration_source": duration_source,
+        "calendar_id": parsed["calendar_id"],
+        "location": parsed["location"],
+        "description": parsed["description"],
+    }
+
+
+def simple_answer(parsed, field, text):
+    """Return a copied draft for exact slots; None means a contextual GPT clarification."""
+    p = dict(parsed)
+    text = text.strip()
+    if field == "time" and re.fullmatch(r"\d{1,2}:\d{2}", text):
+        try:
+            clock = time.fromisoformat(text.zfill(5))
+        except ValueError:
+            return None
+        p.update(start_time=clock.strftime("%H:%M"), exact_start=True, end_time=None, end_date=None)
+    elif field == "date" and re.fullmatch(r"\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4}", text):
+        try:
+            day = (
+                datetime.strptime(text, "%d.%m.%Y").date()
+                if "." in text
+                else date.fromisoformat(text)
+            )
+        except ValueError:
+            return None
+        p.update(date=day.isoformat(), date_precision="explicit", weekday=None, end_date=None)
+    elif field == "timezone":
+        try:
+            zone(text)
+        except (ValueError, ZoneInfoNotFoundError):
+            return None
+        p.update(timezone=text, timezone_explicit=True)
+    else:
+        return None
+    p["missing_fields"] = []
+    p["ambiguities"] = []
+    return p
+
+
+def busy_interval(event, calendar_zone):
+    if event.get("status") == "cancelled" or event.get("transparency") == "transparent":
+        return None
+    if any(
+        a.get("self") and a.get("responseStatus") == "declined" for a in event.get("attendees", [])
+    ):
+        return None
+    try:
+        result = []
+        for key in ("start", "end"):
+            part = event[key]
+            if "dateTime" in part:
+                value = datetime.fromisoformat(part["dateTime"].replace("Z", "+00:00"))
+                if value.tzinfo is None:
+                    value = value.replace(tzinfo=zone(part.get("timeZone", calendar_zone)))
+            else:
+                value = datetime.combine(
+                    date.fromisoformat(part["date"]), time(), zone(calendar_zone)
+                )
+            result.append(value.astimezone(UTC))
+        if result[1] <= result[0]:
+            raise ValueError("invalid event interval")
+        return tuple(result)
+    except (KeyError, ValueError, ZoneInfoNotFoundError):
+        # A malformed busy event is not evidence of availability.
+        raise NeedsField("check", "invalid_google_event") from None
+
+
+def overlaps(a, b):
+    return a[0] < b[1] and b[0] < a[1]

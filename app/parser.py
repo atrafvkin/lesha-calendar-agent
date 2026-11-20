@@ -4,7 +4,7 @@ import json
 from typing import Literal
 
 from openai import APIError, AsyncOpenAI
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 
 class ParsedEvent(BaseModel):
@@ -65,6 +65,26 @@ class ParseProblem(Exception):
         super().__init__(kind)
 
 
+class ParserCalendar(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    id: int
+    title: str = Field(max_length=120)
+    purpose: str = Field(max_length=300)
+    description: str = Field(max_length=150)
+
+
+class ParserContext(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    text: str = Field(min_length=1, max_length=4000)
+    received_at: AwareDatetime
+    reference_at: AwareDatetime | None
+    timezone_snapshot: str = Field(max_length=80)
+    source_kind: Literal["text", "forward"]
+    default_duration_minutes: int = Field(ge=1, le=1440)
+    calendars: list[ParserCalendar] = Field(max_length=50)
+    previous_draft: ParsedEvent | None = None
+
+
 class EventParser:
     def __init__(self, settings):
         self.settings = settings
@@ -72,6 +92,10 @@ class EventParser:
     async def parse(self, context):
         if not self.settings.openai_api_key:
             raise ParseProblem("not_configured")
+        try:
+            data = ParserContext.model_validate(context).model_dump(mode="json")
+        except ValidationError:
+            raise ParseProblem("invalid_input") from None
         # No SDK retries: the durable job owns the bounded retry budget.
         async with AsyncOpenAI(
             api_key=self.settings.openai_api_key.get_secret_value(),
@@ -82,7 +106,7 @@ class EventParser:
                 result = await client.responses.parse(
                     model=self.settings.openai_model,
                     instructions=PROMPT,
-                    input=json.dumps(context, ensure_ascii=False),
+                    input=json.dumps(data, ensure_ascii=False),
                     text_format=ParsedEvent,
                     reasoning={"effort": "low"},
                     max_output_tokens=1400,

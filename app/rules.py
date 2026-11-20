@@ -28,7 +28,7 @@ class UserRules(BaseModel):
         return value
 
 
-# The stage has no scheduler, GPT client or event-writing implementation.
+# Stage 2 parser exists, but the Telegram flow and writes are not enabled yet.
 EVENT_CREATION_ENABLED = False
 DIGEST_ENABLED = False
 CHANGE_NOTIFICATIONS_ENABLED = False
