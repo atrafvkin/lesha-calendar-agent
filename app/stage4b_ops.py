@@ -92,6 +92,8 @@ async def main(action):
                 "id": req.id[:8],
                 "status": req.status,
                 "revision": req.revision,
+                "awaiting_field": req.awaiting_field,
+                "reason": p.get("reason"),
                 "card_id": req.card_message_id,
                 "parser_calls": req.parse_calls,
                 "batches": batches,

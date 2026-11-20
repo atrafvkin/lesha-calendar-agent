@@ -159,3 +159,16 @@ def test_relative_date_checked_against_frozen_original(proposal, context):
         resolve(proposal, context)
     proposal["date"] = "2026-11-21"
     assert resolve(proposal, context)["start"].startswith("2026-11-21")
+
+
+@pytest.mark.parametrize(
+    "ambiguities,expected",
+    [(["Время встречи не указано"], "time"), (["time unclear", "date unclear"], "date")],
+)
+def test_time_only_ambiguity_requests_clock_without_clearing_date_problem(
+    proposal, context, ambiguities, expected
+):
+    proposal.update(start_time=None, exact_start=False, ambiguities=ambiguities)
+    with pytest.raises(NeedsField) as exc:
+        resolve(proposal, context)
+    assert exc.value.field == expected

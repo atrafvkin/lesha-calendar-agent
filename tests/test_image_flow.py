@@ -149,7 +149,11 @@ async def test_non_event_or_multiple_is_never_written(db, proposal, status):
 @pytest.mark.parametrize("unclear", ["time", "date", "weekday"])
 async def test_unclear_fields_and_weekday_need_clarification(db, proposal, unclear):
     if unclear == "time":
-        proposal.update(start_time=None, exact_start=False)
+        proposal.update(
+            start_time=None,
+            exact_start=False,
+            ambiguities=["Время встречи не указано; на изображении написано «Время: уточнить»."],
+        )
     elif unclear == "date":
         proposal.update(date=None, date_precision="unknown")
     else:

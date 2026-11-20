@@ -72,7 +72,14 @@ def resolve_draft(parsed, context, calendars):
     if not parsed["summary"].strip():
         raise NeedsField("summary")
     if parsed.get("ambiguities"):
-        code = parsed["ambiguities"][0]
+        codes = [value.casefold() for value in parsed["ambiguities"]]
+        if all(
+            ("time" in code or "врем" in code)
+            and not any(word in code for word in ("date", "дат", "zone", "пояс"))
+            for code in codes
+        ):
+            raise NeedsField("time", "exact_time")
+        code = codes[0]
         if "calendar" not in code:
             raise NeedsField("timezone" if "zone" in code else "date", "ambiguity")
     if not parsed["date"] or parsed["date_precision"] in ("unknown", "yearless"):
