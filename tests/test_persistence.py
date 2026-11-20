@@ -221,3 +221,128 @@ async def test_revoked_refresh_and_api_denial_are_not_empty_calendars(db):
     async with sessions() as s:
         assert (await s.get(GoogleConnection, 1234)).status == "reauthorize"
         assert len((await s.scalars(select(Calendar))).all()) == 2
+
+
+async def test_menu_calendar_controls_and_description_survive_new_handler(db):
+    sessions, google, vault, settings = db
+    async with sessions.begin() as s:
+        await google.save_tokens(s, token(), calendars())
+        cal = await s.scalar(select(Calendar).where(Calendar.google_id == "shared"))
+        cal_id = cal.id
+    transport = bot()
+    ui = TelegramUI(settings, sessions, google, vault, transport)
+    await ui.handle(incoming(uid=10))
+    markup = transport.send_message.call_args.kwargs["reply_markup"]
+    assert {row[0].callback_data for row in markup.inline_keyboard} == {
+        "google",
+        "calendars",
+        "timezone",
+        "status",
+    }
+    await ui.handle(incoming(uid=11, callback=f"section:{cal_id}:olya"))
+    async with sessions() as s:
+        cal = await s.get(Calendar, cal_id)
+        assert cal.section == "olya" and not cal.busy
+    await ui.handle(incoming(uid=12, callback=f"busy:{cal_id}:1"))
+    await ui.handle(incoming(uid=13, callback=f"notify:{cal_id}:1"))
+    await ui.handle(incoming(uid=14, callback=f"purpose:{cal_id}"))
+    restarted = TelegramUI(settings, sessions, google, vault, bot())
+    await restarted.handle(incoming(uid=15, text="семейные визиты"))
+    async with sessions() as s:
+        cal = await s.get(Calendar, cal_id)
+        assert (cal.section, cal.busy, cal.notify_changes, cal.purpose) == (
+            "olya",
+            True,
+            True,
+            "семейные визиты",
+        )
+        assert (await s.get(Owner, 1234)).edit_calendar_id is None
+    await restarted.handle(incoming(uid=16, callback="status"))
+    status = restarted.bot.edit_message_text.call_args.kwargs["text"]
+    assert "google: подключён" in status
+    assert "пока выключена" in status
+
+
+@respx.mock
+async def test_google_403_keeps_cached_calendars_but_shows_error(db):
+    sessions, google, vault, settings = db
+    async with sessions.begin() as s:
+        await google.save_tokens(s, token(), calendars())
+    respx.get(CALENDAR_URL).mock(return_value=httpx.Response(403, json={"error": {"code": 403}}))
+    transport = bot()
+    ui = TelegramUI(settings, sessions, google, vault, transport)
+    await ui.handle(incoming(callback="calendars"))
+    assert "отказал в доступе" in transport.edit_message_text.call_args.kwargs["text"]
+    async with sessions() as s:
+        assert (await s.get(GoogleConnection, 1234)).status == "api_error"
+        assert len((await s.scalars(select(Calendar).where(Calendar.available))).all()) == 2
+
+
+@respx.mock
+async def test_401_refreshes_once_then_requires_reauthorization(db):
+    sessions, google, vault, settings = db
+    async with sessions.begin() as s:
+        await google.save_tokens(s, token(), calendars())
+    pages = respx.get(CALENDAR_URL).mock(return_value=httpx.Response(401, json={}))
+    refreshed = respx.post(TOKEN_URL).mock(
+        return_value=httpx.Response(
+            200, json={"access_token": "new", "token_type": "Bearer", "expires_in": 3600}
+        )
+    )
+    async with sessions.begin() as s:
+        with pytest.raises(GoogleProblem, match="unauthorized"):
+            await google.sync(s)
+    assert refreshed.call_count == 1 and pages.call_count == 2
+    async with sessions() as s:
+        assert (await s.get(GoogleConnection, 1234)).status == "reauthorize"
+
+
+async def test_http_oauth_denial_consumes_state_before_exchange(db):
+    from app.main import create_app
+
+    sessions, google, vault, settings = db
+    app = create_app(settings, bot_override=bot())
+    app.state.google.exchange_code = AsyncMock()
+    async with sessions.begin() as s:
+        url = await google.authorization_url(s)
+    state = parse_qs(urlsplit(url).query)["state"][0]
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://test"
+    ) as client:
+        denied = await client.get(
+            "/oauth/google/callback", params={"state": state, "error": "access_denied"}
+        )
+        assert denied.status_code == 400 and "отменено" in denied.text
+        reused = await client.get(
+            "/oauth/google/callback", params={"state": state, "code": "never-exchange"}
+        )
+        assert reused.status_code == 400 and "недействительна" in reused.text
+        assert reused.headers["cache-control"] == "no-store"
+    app.state.google.exchange_code.assert_not_awaited()
+
+
+async def test_http_webhook_private_owner_only(db):
+    from app.main import create_app
+
+    sessions, google, vault, settings = db
+    transport = bot()
+    app = create_app(settings, bot_override=transport)
+    headers = {"X-Telegram-Bot-Api-Secret-Token": settings.webhook_secret.get_secret_value()}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://test"
+    ) as client:
+        for update in [
+            incoming(owner=999),
+            incoming(chat=-1234, chat_type="group"),
+            incoming(owner=999, callback="google"),
+        ]:
+            response = await client.post(
+                "/telegram/webhook", json=update.model_dump(mode="json"), headers=headers
+            )
+            assert response.status_code == 200
+        transport.send_message.assert_not_awaited()
+        response = await client.post(
+            "/telegram/webhook", json=incoming(uid=5).model_dump(mode="json"), headers=headers
+        )
+        assert response.status_code == 200
+        assert transport.send_message.await_count == 1

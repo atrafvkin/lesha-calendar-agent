@@ -36,3 +36,5 @@
 - [railway config as code](https://docs.railway.com/config-as-code/reference)
 - [railway pre-deploy и timeout](https://docs.railway.com/deployments/pre-deploy-command)
 - [railway healthchecks](https://docs.railway.com/deployments/healthchecks)
+
+12. при проверке реальной консоли обнаружена отмена config-as-code для новых сервисов. первоначальный railway.json удалён до деплоя. используем действующий service api через railway mcp, точный несекретный payload сохранён в deploy/railway-service.json. файл не читается railway автоматически. для изменения применить его через update-service и проверить поля через describe-service. отдельная iac-платформа не вводится. источник: https://docs.railway.com/infrastructure-as-code (новые сервисы не принимают railway.json, старые перестают читать его 2026-12-01).

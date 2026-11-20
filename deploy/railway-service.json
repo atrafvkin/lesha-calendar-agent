@@ -1,0 +1,24 @@
+{
+  "projectId": "046e96d1-5f6d-4bee-b6e1-da8b72eb55ee",
+  "environmentId": "ee730a0c-13ea-47d3-aaac-43103fcef283",
+  "serviceId": "66bed540-e58e-4854-b4ee-76f6a3206820",
+  "dockerfilePath": "Dockerfile",
+  "startCommand": "python -m app",
+  "preDeployCommand": [
+    "timeout 120 alembic upgrade head"
+  ],
+  "preDeployTimeoutSeconds": 150,
+  "healthcheckPath": "/ready",
+  "healthcheckTimeout": 120,
+  "restartPolicyType": "ALWAYS",
+  "sleepApplication": false,
+  "limits": {
+    "memoryGB": 1,
+    "vCPUs": 1
+  },
+  "regions": {
+    "iad": {
+      "numReplicas": 1
+    }
+  }
+}

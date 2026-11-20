@@ -44,7 +44,7 @@ http слушает `0.0.0.0:$PORT`. production запускается из dock
 
 ## деплой
 
-ветка `main` приватного репозитория подключается к отдельному railway-сервису. `railway.json` задаёт dockerfile, pre-deploy `timeout 120 alembic upgrade head`, `/ready` и постоянный перезапуск. дополнительный лимит railway pre-deploy: 150 секунд. ошибка миграции прерывает выпуск.
+ветка `main` приватного репозитория подключается к отдельному railway-сервису. конфигурация через railway service api (снимок `deploy/railway-service.json`) задаёт dockerfile, pre-deploy `timeout 120 alembic upgrade head`, `/ready` и постоянный перезапуск. дополнительный лимит railway pre-deploy: 150 секунд. ошибка миграции прерывает выпуск.
 
 порядок: postgres и volume, переменные, домен, точный redirect google, bot token, деплой, согласие google из кнопки telegram. каждый старт повторяет только регистрацию webhook своего бота, команды и имя. polling отсутствует. без bot token работает только http-основа, webhook отвечает 503 с правильным секретом: это не считается готовым telegram-ботом.
 
