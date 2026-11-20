@@ -123,3 +123,42 @@ async def test_insert_has_stable_id_and_no_invitations(settings):
     confirmed["extendedProperties"]["private"]["lesha_request"] = "different-request"
     with pytest.raises(GoogleProblem, match="write_uncertain"):
         confirmed_result(confirmed, op, "request")
+
+
+@respx.mock
+async def test_series_reads_range_once_and_checks_later_instances(settings):
+    client = adapter(settings)
+    intervals = [
+        {"start": "2035-11-21T15:30:00+03:00", "end": "2035-11-21T16:30:00+03:00"},
+        {"start": "2035-11-28T15:30:00+03:00", "end": "2035-11-28T16:30:00+03:00"},
+    ]
+    later = existing(
+        "later",
+        start={"dateTime": "2035-11-28T15:45:00+03:00"},
+        end={"dateTime": "2035-11-28T16:00:00+03:00"},
+    )
+    touching = existing(
+        "touch",
+        start={"dateTime": "2035-11-21T16:30:00+03:00"},
+        end={"dateTime": "2035-11-21T17:00:00+03:00"},
+    )
+    ignored = existing(
+        "gap",
+        start={"dateTime": "2035-11-24T15:45:00+03:00"},
+        end={"dateTime": "2035-11-24T16:00:00+03:00"},
+    )
+    own = existing("own_instance", recurringEventId="our-parent")
+    route = respx.get(EVENTS_URL + "/busy/events").mock(
+        return_value=httpx.Response(200, json={"items": [later, touching, ignored, own]})
+    )
+    result = await client.conflicts(
+        [calendar()],
+        intervals[0]["start"],
+        intervals[-1]["end"],
+        "account",
+        exclude="our-parent",
+        intervals=intervals,
+    )
+    assert len(result) == 1 and route.call_count == 1
+    assert result[0]["occurrence"] == "2035-11-28T12:30:00+00:00"
+    assert route.calls[0].request.url.params["timeMax"] == intervals[-1]["end"]

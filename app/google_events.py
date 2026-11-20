@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
 import httpx
@@ -103,10 +103,14 @@ class GoogleEvents:
             ]
         return [c for c in result if c["title"].strip().casefold() != TEST_TITLE]
 
-    async def request(self, method, calendar_id, account, event_id=None, **kwargs):
+    async def request(self, method, calendar_id, account, event_id=None, instances=False, **kwargs):
         url = EVENTS_URL + "/" + quote(calendar_id, safe="") + "/events"
         if event_id:
             url += "/" + quote(event_id, safe="")
+        if instances:
+            if method != "GET" or not event_id:
+                raise ValueError("instances is read only")
+            url += "/instances"
         for attempt in range(2):
             access, _ = await self.token(account, force=bool(attempt))
             try:
@@ -122,8 +126,15 @@ class GoogleEvents:
                 return response
         raise GoogleProblem("reauthorize")
 
-    async def conflicts(self, calendars, start, end, account, exclude=None):
-        interval = (datetime.fromisoformat(start), datetime.fromisoformat(end))
+    async def conflicts(self, calendars, start, end, account, exclude=None, intervals=None):
+        candidates = intervals or [{"start": start, "end": end}]
+        ranges = [
+            (
+                datetime.fromisoformat(i["start"]).astimezone(UTC),
+                datetime.fromisoformat(i["end"]).astimezone(UTC),
+            )
+            for i in candidates
+        ]
         result = []
         for cal in calendars:
             if not cal["busy"]:
@@ -147,22 +158,31 @@ class GoogleEvents:
                     raise GoogleProblem("check_failed")
                 data = response.json()
                 for event in data.get("items", []):
-                    if event.get("id") == exclude:
+                    if exclude and (
+                        event.get("id") == exclude or event.get("recurringEventId") == exclude
+                    ):
                         continue
                     busy = busy_interval(event, data.get("timeZone", cal["timezone"]))
-                    if busy is None or not overlaps(interval, busy):
+                    if busy is None:
                         continue
-                    item = {
-                        "calendar": cal["title"],
-                        "title": (event.get("summary") or "")[:160],
-                        "start": busy[0].isoformat(),
-                        "end": busy[1].isoformat(),
-                    }
-                    material = (cal["google_id"], event["id"], item)
-                    item["key"] = hashlib.sha256(
-                        json.dumps(material, sort_keys=True).encode()
-                    ).hexdigest()
-                    result.append(item)
+                    for interval in ranges:
+                        if not overlaps(interval, busy):
+                            continue
+                        item = {
+                            "calendar": cal["title"][:120],
+                            "title": (event.get("summary") or "")[:160],
+                            "start": busy[0].isoformat(),
+                            "end": busy[1].isoformat(),
+                        }
+                        if intervals:
+                            item["occurrence"] = interval[0].isoformat()
+                        material = (cal["google_id"], event["id"], item)
+                        item["key"] = hashlib.sha256(
+                            json.dumps(material, sort_keys=True).encode()
+                        ).hexdigest()
+                        result.append(item)
+                        if len(result) > 1000:
+                            raise GoogleProblem("check_limit")
                 page = data.get("nextPageToken")
                 if not page:
                     break
@@ -171,7 +191,10 @@ class GoogleEvents:
                 seen.add(page)
             else:
                 raise GoogleProblem("pagination_error")
-        return result
+        return sorted(
+            {c["key"]: c for c in result}.values(),
+            key=lambda c: (c.get("occurrence", c["start"]), c["key"]),
+        )
 
     async def get(self, operation):
         response = await self.request(
@@ -200,7 +223,7 @@ class GoogleEvents:
 
 
 def event_body(request_id, event_id, draft):
-    return {
+    body = {
         "id": event_id,
         "summary": draft["summary"],
         "location": draft["location"],
@@ -211,6 +234,11 @@ def event_body(request_id, event_id, draft):
         "extendedProperties": {"private": {"lesha_request": request_id}},
         "transparency": "opaque",
     }
+    if draft.get("recurrence"):
+        body["recurrence"] = draft["recurrence"]
+        for field in ("start", "end"):
+            body[field]["timeZone"] = draft["timezone"]
+    return body
 
 
 def confirmed_result(result, operation, request_id):
@@ -233,4 +261,17 @@ def confirmed_result(result, operation, request_id):
             raise GoogleProblem("write_uncertain")
     if result.get("summary") != body["summary"]:
         raise GoogleProblem("write_uncertain")
+    from app.recurring import normalized_recurrence
+
+    try:
+        if normalized_recurrence(result.get("recurrence")) != normalized_recurrence(
+            body.get("recurrence")
+        ):
+            raise ValueError("recurrence mismatch")
+        if body.get("recurrence") and any(
+            result[field].get("timeZone") != body[field]["timeZone"] for field in ("start", "end")
+        ):
+            raise ValueError("recurrence zone mismatch")
+    except (ValueError, KeyError, TypeError):
+        raise GoogleProblem("write_uncertain") from None
     return {"id": result["id"], "htmlLink": result["htmlLink"]}

@@ -10,7 +10,7 @@ from app.db import DraftRevision, EventJob, EventRequest, WriteOperation, lock_o
 from app.event_cards import card
 from app.event_flow import TERMINAL
 from app.event_queue import enqueue
-from app.event_rules import NeedsField, resolve_draft
+from app.event_rules import NeedsField, recurrence_hint, resolve_draft
 from app.google import GoogleProblem
 from app.google_events import confirmed_result, event_body
 from app.parser import ParseProblem
@@ -145,6 +145,8 @@ class EventPipeline:
             previous_draft=p.get("parsed"),
         )
         parsed, meta = await self.parser.parse(ctx)
+        if parsed["intent"] == "single" and recurrence_hint(p["text"]):
+            parsed["intent"] = "unsupported"
         if p["write_mode"] == "test" and not parsed["summary"].startswith("[тест]"):
             parsed["summary"] = "[тест] " + parsed["summary"][:293]
 
@@ -180,6 +182,8 @@ class EventPipeline:
             or self.settings.event_write_mode != p["write_mode"]
         ):
             raise GoogleProblem("disabled")
+        if p["parsed"]["intent"] == "recurring" and not self.settings.recurring_enabled:
+            raise GoogleProblem("recurring_disabled")
         account, calendars = await self.events.fresh_calendars(p.get("account"))
         writable = self.events.writable(calendars)
         try:
@@ -192,6 +196,7 @@ class EventPipeline:
                 "unsupported" if exc.field == "unsupported" else "awaiting",
                 awaiting_field=exc.field,
                 reason=exc.reason,
+                series_anchor=p.get("series_anchor"),
                 calendars=[{"id": c["id"], "title": c["title"][:120]} for c in writable],
             )
             return False
@@ -201,16 +206,30 @@ class EventPipeline:
             await self.transition(job, "awaiting", awaiting_field="date", reason="past")
             return False
         selected = next(c for c in writable if c["id"] == draft["calendar_id"])
+
+        # Pin the first occurrence before any external availability read/retry.
+        async def checkpoint(s, row, data):
+            data.update(
+                series_anchor=p.get("series_anchor"),
+                resolved=draft,
+                calendar_title=selected["title"],
+            )
+
+        if not await self.mutate(job, checkpoint):
+            return False
         if operation and (
             selected["google_id"] != operation["google_id"] or account != operation["account"]
         ):
             raise GoogleProblem("write_uncertain")
+        if operation and event_body(req.id, operation["body"]["id"], draft) != operation["body"]:
+            raise GoogleProblem("write_uncertain")
         conflicts = await self.events.conflicts(
             calendars,
             draft["start"],
-            draft["end"],
+            draft.get("busy_until", draft["end"]),
             account,
             exclude=operation["body"]["id"] if operation else None,
+            intervals=draft.get("intervals"),
         )
         keys = [c["key"] for c in conflicts]
         if set(keys) - set(p.get("approved_conflicts", [])):
@@ -222,6 +241,7 @@ class EventPipeline:
                 resolved=draft,
                 calendar_title=selected["title"],
                 write_started=bool(operation),
+                conflict_page=0,
             )
             return False
         event_id = operation_row.event_id if operation_row else uuid4().hex

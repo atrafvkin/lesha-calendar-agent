@@ -1,6 +1,6 @@
 """Fast, transactional inbox for owner text and revision-scoped callbacks."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -200,6 +200,12 @@ class EventFlow:
             await notice(s, self.vault, update.update_id, owner.id, "write_in_progress", cb.id)
             return
         work = False
+        if action.startswith("page.") and req.status == "conflict":
+            page = action[5:]
+            if page.isdigit() and int(page) < (len(p.get("conflicts", [])) + 3) // 4:
+                p.update(conflict_page=int(page), callback_id=cb.id)
+                await self.changed(s, req, p)
+            return
         if action == "cancel" and (not operation or operation.status == "rejected"):
             req.status = "cancelled"
         elif (
@@ -224,8 +230,8 @@ class EventFlow:
                 draft = p["resolved"]
                 p["parsed"]["duration_minutes"] = int(
                     (
-                        datetime.fromisoformat(draft["end"])
-                        - datetime.fromisoformat(draft["start"])
+                        datetime.fromisoformat(draft["end"]).astimezone(UTC)
+                        - datetime.fromisoformat(draft["start"]).astimezone(UTC)
                     ).total_seconds()
                     // 60
                 )

@@ -141,6 +141,11 @@ class TelegramUI:
                 duration=owner.default_duration_minutes,
                 morning=owner.morning_time,
                 event_mode=TEXT["event_modes"][self.settings.event_write_mode],
+                recurring=LABEL[
+                    "yes"
+                    if self.settings.recurring_enabled and self.settings.event_write_mode != "off"
+                    else "no"
+                ],
             )
             if self.settings.google_consent_mode == "testing":
                 result += TEXT["status_testing"]

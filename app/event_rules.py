@@ -40,14 +40,33 @@ def unsupported_source(text):
     if re.search(r"https?://|www\.", text, re.I):
         return "unsupported"
     if re.search(
-        r"\b(кажд[а-яё]*|ежедневно|еженедельно|ежемесячно|every|weekly|daily|rrule)\b", text, re.I
+        r"\b(ежедневно|ежемесячно|ежегодно|daily|monthly|yearly|rrule)\b|кажд[а-яё]*\s+(день|месяц|год)",
+        text,
+        re.I,
     ):
         return "recurring"
     return None
 
 
+def recurrence_hint(text):
+    return bool(
+        re.search(
+            r"\b(кажд[а-яё]*|еженедельно|weekly|every)\b|\bпо\s+(понедельник|вторник|сред|четверг|пятниц|суббот|воскресень)",
+            text,
+            re.I,
+        )
+    )
+
+
 def resolve_draft(parsed, context, calendars):
     """Returns validated instants or a concrete clarification, never a guessed date."""
+    if parsed["intent"] == "recurring":
+        from app.recurring import resolve_series
+
+        try:
+            return resolve_series(parsed, context, calendars)
+        except OverflowError:
+            raise NeedsField("date", "invalid_date") from None
     if parsed["intent"] != "single":
         raise NeedsField("unsupported", parsed["intent"])
     if not parsed["summary"].strip():
@@ -168,6 +187,40 @@ def simple_answer(parsed, field, text):
             weekday=None,
             end_date=end_day.isoformat() if end_day else None,
         )
+        if p.get("recurrence"):
+            p["recurrence"] = dict(p["recurrence"], start_mode="not_before")
+    elif field == "series_end":
+        if not p.get("recurrence"):
+            return None
+        r = dict(p["recurrence"])
+        if text.casefold() == "без даты окончания":
+            r.update(count=None, until_date=None, until_precision="unknown")
+        elif re.fullmatch(r"\d+", text) and 1 <= int(text) <= 2147483647:
+            r.update(count=int(text), until_date=None, until_precision="unknown")
+        else:
+            try:
+                day = (
+                    datetime.strptime(text, "%d.%m.%Y").date()
+                    if "." in text
+                    else date.fromisoformat(text)
+                )
+            except ValueError:
+                return None
+            r.update(count=None, until_date=day.isoformat(), until_precision="explicit")
+        p["recurrence"] = r
+    elif field == "series_days" and p.get("recurrence"):
+        words = re.sub(r"\b(по|и|каждую|каждый|каждое)\b", " ", text.casefold())
+        stems = ("понедельник", "вторник", "сред", "четверг", "пятниц", "суббот", "воскресень")
+        parts = [v for v in re.split(r"[\s,;]+", words) if v]
+        days = []
+        for part in parts:
+            found = next((i for i, stem in enumerate(stems) if part.startswith(stem)), None)
+            if found is None:
+                return None
+            days.append(found)
+        if not days:
+            return None
+        p["recurrence"] = dict(p["recurrence"], weekdays=sorted(set(days)))
     elif field == "timezone":
         try:
             zone(text)

@@ -30,8 +30,34 @@ def known_details(parsed, payload):
     )
     if selected:
         values["calendar"] = selected["title"]
+    recurrence = parsed.get("recurrence")
+    if recurrence:
+        labels = TEXT["events"]["weekdays"]
+        values["days"] = ", ".join(
+            labels[i] for i in sorted(set(recurrence["weekdays"])) if 0 <= i < 7
+        )
+        anchor = payload.get("series_anchor")
+        if anchor:
+            values.pop("date", None)
+            values["first_date"] = anchor["date"]
+        if recurrence["count"] is not None:
+            values["count"] = recurrence["count"]
+        elif recurrence["until_date"]:
+            values["until"] = recurrence["until_date"]
     lines = [t[k].format(value=v) for k, v in values.items() if v is not None]
+    if recurrence and recurrence["count"] is None and not recurrence["until_date"]:
+        lines.append(TEXT["events"]["series_infinite"])
     return "\n".join(lines)
+
+
+def checked_period(draft):
+    tz = zone(draft["timezone"])
+    start, end = (
+        datetime.fromisoformat(draft[k]).astimezone(tz).strftime("%d.%m.%Y %H:%M %z")
+        for k in ("checked_from", "checked_until")
+    )
+    template = "series_window" if draft["has_unchecked"] else "series_all_checked"
+    return TEXT["events"][template].format(start=start, end=end, count=draft["checked_count"])
 
 
 def card(request, payload):
@@ -52,7 +78,10 @@ def card(request, payload):
             ]
     elif status == "conflict":
         lines = []
-        for c in payload.get("conflicts", [])[:8]:
+        conflicts = payload.get("conflicts", [])
+        pages = max(1, (len(conflicts) + 3) // 4)
+        page = min(payload.get("conflict_page", 0), pages - 1)
+        for c in conflicts[page * 4 : (page + 1) * 4]:
             item = dict(c)
             item["title"] = item.get("title") or t["busy_untitled"]
             tz = zone(payload["resolved"]["timezone"])
@@ -61,9 +90,25 @@ def card(request, payload):
                     datetime.fromisoformat(c[field]).astimezone(tz).strftime("%d.%m.%Y %H:%M %z")
                 )
             lines.append(t["conflict_item"].format(**item))
+            if c.get("occurrence"):
+                lines.append(
+                    t["series_occurrence"].format(
+                        value=datetime.fromisoformat(c["occurrence"])
+                        .astimezone(tz)
+                        .strftime("%d.%m.%Y %H:%M %z")
+                    )
+                )
         body = t["conflict"].format(conflicts="\n".join(lines))
-        if len(payload.get("conflicts", [])) > 8:
-            body += t["more_conflicts"]
+        if pages > 1:
+            body += t["conflict_pages"].format(count=len(conflicts), page=page + 1, pages=pages)
+            navigation = []
+            if page:
+                navigation.append(button(t["details_prev"], callback(request, f"page.{page - 1}")))
+            if page + 1 < pages:
+                navigation.append(button(t["details_next"], callback(request, f"page.{page + 1}")))
+            rows.append(navigation)
+        if payload["resolved"].get("recurrence"):
+            body += "\n\n" + checked_period(payload["resolved"])
         rows.append([button(t["anyway"], callback(request, "anyway"))])
         if payload.get("write_started"):
             body += t["recovering_conflict"]
@@ -80,6 +125,9 @@ def card(request, payload):
             calendar=payload["calendar_title"],
             link=payload["result"]["htmlLink"],
         )
+        if d.get("recurrence"):
+            body = t["series_success"] + "\n" + known_details(parsed, payload)
+            body += "\n\n" + checked_period(d) + "\n" + payload["result"]["htmlLink"]
     elif status == "error":
         body = t["errors"].get(payload.get("error"), t["errors"]["generic"])
         if payload.get("retryable"):

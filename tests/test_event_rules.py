@@ -99,8 +99,9 @@ def test_simple_answers_do_not_need_model_and_preserve_fields(proposal):
     assert simple_answer(proposal, "time", "после шести") is None
 
 
-def test_recurring_and_url_fail_closed():
-    assert unsupported_source("каждую среду тренировка") == "recurring"
+def test_unsupported_recurring_and_url_fail_closed():
+    assert unsupported_source("каждую среду тренировка") is None
+    assert unsupported_source("ежемесячно тренировка") == "recurring"
     assert unsupported_source("встреча https://example.com") == "unsupported"
     assert unsupported_source("встреча завтра в 18:00") is None
 
