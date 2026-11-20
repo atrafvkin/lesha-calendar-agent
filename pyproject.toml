@@ -16,6 +16,8 @@ dependencies = [
   "authlib>=1.6,<2",
   "tzdata>=2025.2",
   "openai>=2,<3",
+  "mutagen>=1.47,<2",
+  "aiohttp>=3.11,<4",
 ]
 
 [dependency-groups]

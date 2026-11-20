@@ -21,6 +21,7 @@ from app.google_events import GoogleEvents
 from app.parser import EventParser
 from app.security import Vault, valid_secret
 from app.telegram_ui import TEXT, TelegramUI
+from app.voice import clean_orphan_audio
 
 logger = logging.getLogger("lesha")
 
@@ -67,6 +68,7 @@ def create_app(settings=None, bot_override=None):
 
     @asynccontextmanager
     async def lifespan(app):
+        clean_orphan_audio()
         # Seed only missing owner. A deploy never resets saved preferences.
         async with sessions.begin() as session:
             await ensure_owner(session, settings.owner_telegram_id)

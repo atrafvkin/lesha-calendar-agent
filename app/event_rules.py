@@ -79,8 +79,11 @@ def resolve_draft(parsed, context, calendars):
         raise NeedsField("date", "full_date")
     if (
         parsed["date_precision"] == "relative"
-        and context["source_kind"] == "forward"
-        and not context.get("reference_at")
+        and (
+            context["source_kind"] == "forward"
+            or context.get("parsed_origin_kind", context.get("origin_kind")) == "forward"
+        )
+        and not context.get("parsed_reference_at", context.get("reference_at"))
     ):
         raise NeedsField("date", "forward_date")
     try:
@@ -91,7 +94,7 @@ def resolve_draft(parsed, context, calendars):
         raise NeedsField("date", "weekday")
     if parsed["date_precision"] == "relative":
         source = context.get("parsed_source_text", context.get("text", "")).casefold()
-        reference = context.get("reference_at")
+        reference = context.get("parsed_reference_at", context.get("reference_at"))
         relative_day = next(
             (
                 delta

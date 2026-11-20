@@ -22,7 +22,9 @@ def series_instant(day, clock, tz):
 def source_date(value, precision, context, field="date"):
     if not value or precision in ("unknown", "yearless"):
         raise NeedsField(field, "series_end" if field == "series_end" else "full_date")
-    if precision == "relative" and not context.get("reference_at"):
+    if precision == "relative" and not context.get(
+        "parsed_reference_at", context.get("reference_at")
+    ):
         raise NeedsField(field, "forward_date")
     try:
         return date.fromisoformat(value)
@@ -83,7 +85,9 @@ def resolve_series(parsed, context, calendars):
             first = source_date(parsed["date"], parsed["date_precision"], context)
             if parsed["date_precision"] == "relative":
                 text = context.get("parsed_source_text", context.get("text", "")).casefold()
-                reference = datetime.fromisoformat(context["reference_at"]).astimezone(tz)
+                reference = datetime.fromisoformat(
+                    context.get("parsed_reference_at", context["reference_at"])
+                ).astimezone(tz)
                 delta = next(
                     (
                         d

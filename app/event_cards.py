@@ -8,6 +8,20 @@ def callback(request, action):
     return f"e:{request.id}:{request.revision}:{action}"
 
 
+def transcript_pages(payload):
+    pages = []
+    for i, voice in enumerate(payload.get("voices", []), 1):
+        text = voice.get("transcript")
+        if text:
+            for offset in range(0, len(text), 2800):
+                pages.append(
+                    TEXT["events"]["transcript_item"].format(
+                        number=i, text=text[offset : offset + 2800]
+                    )
+                )
+    return pages
+
+
 def known_details(parsed, payload):
     t = TEXT["events"]["known"]
     values = {"date": parsed.get("date")}
@@ -66,6 +80,29 @@ def card(request, payload):
     status = request.status
     parsed = payload.get("parsed") or {}
     heading = t["heading"].format(summary=parsed.get("summary") or t["untitled"])
+    transcripts = transcript_pages(payload)
+    if "transcript_page" in payload and transcripts:
+        page = min(payload["transcript_page"], len(transcripts) - 1)
+        navigation = []
+        if page:
+            navigation.append(
+                button(t["transcript_prev"], callback(request, f"transcript.{page - 1}"))
+            )
+        if page + 1 < len(transcripts):
+            navigation.append(
+                button(t["transcript_next"], callback(request, f"transcript.{page + 1}"))
+            )
+        return {
+            "text": heading
+            + "\n\n"
+            + t["transcript_page"].format(page=page + 1, pages=len(transcripts))
+            + "\n"
+            + transcripts[page],
+            "reply_markup": {
+                "inline_keyboard": ([navigation] if navigation else [])
+                + [[button(t["transcript_back"], callback(request, "transcript_back"))]]
+            },
+        }
     if status == "awaiting":
         field = request.awaiting_field
         body = t["questions"].get(
@@ -150,6 +187,8 @@ def card(request, payload):
         "uncertain",
     ) and not payload.get("write_started"):
         rows.append([button(t["cancel"], callback(request, "cancel"))])
+    if transcripts:
+        rows.append([button(t["transcript_show"], callback(request, "transcript.0"))])
     rows.append([button(TEXT["labels"]["menu"], "menu")])
     suffix = t["test_mode"] if payload.get("write_mode") == "test" else ""
     return {

@@ -19,6 +19,7 @@ class NormalizedRequest(Contract):
     owner_id: int
     telegram_update_id: int
     source_kind: Literal["text", "forward", "voice", "image", "pdf", "url"]
+    origin_kind: Literal["direct", "forward"] | None = None
     untrusted_text: str = ""
     attachment_refs: list[str] = Field(default_factory=list)
     received_at: AwareDatetime

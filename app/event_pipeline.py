@@ -11,16 +11,19 @@ from app.event_cards import card
 from app.event_flow import TERMINAL
 from app.event_queue import enqueue
 from app.event_rules import NeedsField, recurrence_hint, resolve_draft
+from app.event_voice import VoicePipeline
 from app.google import GoogleProblem
 from app.google_events import confirmed_result, event_body
 from app.parser import ParseProblem
 from app.telegram_ui import TEXT
+from app.voice import VoiceService
 
 
 class EventPipeline:
-    def __init__(self, settings, sessions, vault, bot, parser, events):
+    def __init__(self, settings, sessions, vault, bot, parser, events, voice=None):
         self.settings, self.sessions, self.vault = settings, sessions, vault
         self.bot, self.parser, self.events = bot, parser, events
+        self.voice = VoicePipeline(self, voice or VoiceService(settings, bot))
 
     async def exhausted(self, job):
         async with self.sessions() as s:
@@ -52,6 +55,7 @@ class EventPipeline:
             if req.status in TERMINAL:
                 return
             req.status = status
+            p.pop("transcript_page", None)
             req.awaiting_field = fields.pop("awaiting_field", None)
             p.update(fields)
             req.card_version += 1
@@ -86,6 +90,12 @@ class EventPipeline:
         req, p = await self.snapshot(job)
         if req is None:
             return False
+        if job.kind == "voice":
+            return (
+                await self.voice.transcribe(job, req, p) if req.status == "transcribing" else False
+            )
+        if req.status == "voice_ready":
+            return await self.voice.apply(job, req, p)
         try:
             if req.status == "parsing":
                 return await self.parse(job, req, p)
@@ -143,7 +153,9 @@ class EventPipeline:
             text=p.get("clarification", p["text"]),
             calendars=choices,
             previous_draft=p.get("parsed"),
+            origin_kind=p.get("origin_kind"),
         )
+        ctx.update(p.get("clarification_context", {}))
         parsed, meta = await self.parser.parse(ctx)
         if parsed["intent"] == "single" and recurrence_hint(p["text"]):
             parsed["intent"] = "unsupported"
@@ -154,7 +166,12 @@ class EventPipeline:
             if row.status != "parsing":
                 return
             data.update(parsed=parsed, usage=meta, parsed_source_text=ctx["text"])
+            data.pop("transcript_page", None)
+            data.update(
+                parsed_reference_at=ctx["reference_at"], parsed_origin_kind=ctx.get("origin_kind")
+            )
             data.pop("clarification", None)
+            data.pop("clarification_context", None)
             s.add(
                 DraftRevision(
                     request_id=row.id,
@@ -316,6 +333,7 @@ class EventPipeline:
             op = await s.get(WriteOperation, req.id)
             op.status, op.result_cipher = "succeeded", self.vault.seal_json(result)
             data["result"] = result
+            data.pop("transcript_page", None)
             req.status, req.card_version = "succeeded", req.card_version + 1
             await enqueue(s, req, "card")
 

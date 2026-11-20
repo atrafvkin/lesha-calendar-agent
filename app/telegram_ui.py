@@ -146,6 +146,11 @@ class TelegramUI:
                     if self.settings.recurring_enabled and self.settings.event_write_mode != "off"
                     else "no"
                 ],
+                voice=LABEL[
+                    "yes"
+                    if self.settings.voice_enabled and self.settings.event_write_mode != "off"
+                    else "no"
+                ],
             )
             if self.settings.google_consent_mode == "testing":
                 result += TEXT["status_testing"]

@@ -14,7 +14,7 @@ log = logging.getLogger("lesha")
 
 
 async def enqueue(session, request, kind="work"):
-    key = f"{request.id}:card" if kind == "card" else f"{request.id}:{request.revision}:work"
+    key = f"{request.id}:card" if kind == "card" else f"{request.id}:{request.revision}:{kind}"
     await session.execute(
         insert(EventJob)
         .values(
@@ -87,7 +87,9 @@ class Worker:
             return False
         try:
             async with asyncio.timeout(85):
-                if job.kind == "work" and job.attempts > 6:
+                if (job.kind == "work" and job.attempts > 6) or (
+                    job.kind == "voice" and job.attempts > 3
+                ):
                     await self.handler.exhausted(job)
                     repeat = False
                 else:

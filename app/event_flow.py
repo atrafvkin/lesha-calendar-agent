@@ -17,6 +17,7 @@ from app.db import (
 from app.event_queue import enqueue, notice
 from app.event_rules import simple_answer, unsupported_source
 from app.security import authorized
+from app.voice import MAX_VOICES, SIMPLE_FIELDS, VoiceProblem, source_metadata, voice_metadata
 
 TERMINAL = ("succeeded", "cancelled", "unsupported")
 
@@ -26,6 +27,7 @@ class EventFlow:
         self.settings, self.sessions, self.vault = settings, sessions, vault
 
     async def changed(self, s, req, payload, work=False):
+        payload.pop("transcript_page", None)
         req.payload_cipher = self.vault.seal_json(payload)
         req.card_version += 1
         req.updated_at = now()
@@ -42,6 +44,75 @@ class EventFlow:
                     )
                 )
             await enqueue(s, req)
+
+    async def accept_voice(self, s, owner, update, active):
+        msg = update.message
+        if not self.settings.voice_enabled or self.settings.event_write_mode == "off":
+            await notice(s, self.vault, update.update_id, owner.id, "voice_disabled")
+            return
+        p = self.vault.open_json(active.payload_cipher) if active else {}
+        reply = bool(
+            active
+            and msg.reply_to_message
+            and msg.reply_to_message.message_id == active.card_message_id
+        )
+        if active and (
+            active.status != "awaiting" or not (reply or active.awaiting_field in SIMPLE_FIELDS)
+        ):
+            await notice(s, self.vault, update.update_id, owner.id, "active_request")
+            return
+        if active and p.get("write_mode") != self.settings.event_write_mode:
+            await notice(s, self.vault, update.update_id, owner.id, "disabled")
+            return
+        if len(p.get("voices", [])) >= MAX_VOICES or (
+            active
+            and reply
+            and active.parse_calls >= 3
+            and active.awaiting_field not in SIMPLE_FIELDS
+        ):
+            await notice(s, self.vault, update.update_id, owner.id, "voice_limit")
+            return
+        received = now()
+        try:
+            item = voice_metadata(
+                msg,
+                received,
+                p.get("timezone_snapshot", owner.timezone),
+                role="answer" if active else "new",
+                reply=reply,
+                field=active.awaiting_field if active else None,
+            )
+        except VoiceProblem as exc:
+            await notice(s, self.vault, update.update_id, owner.id, exc.kind)
+            return
+        if active:
+            active.revision += 1
+            active.status = "transcribing"
+            p.pop("approved_conflicts", None)
+            p.setdefault("voices", []).append(item)
+            await self.changed(s, active, p)
+            req = active
+        else:
+            p = {
+                **source_metadata(msg, received, owner.timezone),
+                "text": "",
+                "default_duration_minutes": owner.default_duration_minutes,
+                "write_mode": self.settings.event_write_mode,
+                "voices": [item],
+            }
+            req = EventRequest(
+                id=uuid4().hex,
+                owner_id=owner.id,
+                update_id=update.update_id,
+                revision=1,
+                status="transcribing",
+                payload_cipher=self.vault.seal_json(p),
+                card_version=1,
+            )
+            s.add(req)
+            await s.flush()
+            await enqueue(s, req, "card")
+        await enqueue(s, req, "voice")
 
     async def accept(self, update):
         if not authorized(update, self.settings.owner_telegram_id):
@@ -110,6 +181,21 @@ class EventFlow:
                 if not text:
                     await notice(s, self.vault, update.update_id, owner.id, "new_prompt")
                     return True
+            if msg.voice and not msg.caption:
+                await self.accept_voice(s, owner, update, active)
+                return True
+            if (
+                not text
+                or len(text) > 4000
+                or msg.caption
+                or msg.photo
+                or msg.document
+                or msg.audio
+                or msg.video_note
+                or msg.voice
+            ):
+                await notice(s, self.vault, update.update_id, owner.id, "unsupported_input")
+                return True
             if active:
                 p = self.vault.open_json(active.payload_cipher)
                 answer = (
@@ -140,27 +226,11 @@ class EventFlow:
             if self.settings.event_write_mode == "off":
                 await notice(s, self.vault, update.update_id, owner.id, "disabled")
                 return True
-            if (
-                not text
-                or len(text) > 4000
-                or msg.caption
-                or msg.photo
-                or msg.document
-                or msg.voice
-            ):
-                await notice(s, self.vault, update.update_id, owner.id, "unsupported_input")
-                return True
-            source = "forward" if msg.forward_origin else "text"
             received = now()
-            original = msg.forward_origin.date if msg.forward_origin else received
             payload = {
+                **source_metadata(msg, received, owner.timezone),
                 "text": text,
-                "received_at": received.isoformat(),
-                "reference_at": original.isoformat() if original else None,
-                "source_kind": source,
-                "timezone_snapshot": owner.timezone,
                 "default_duration_minutes": owner.default_duration_minutes,
-                "source_message_id": msg.message_id,
                 "write_mode": self.settings.event_write_mode,
             }
             req = EventRequest(
@@ -188,12 +258,29 @@ class EventFlow:
             or req.owner_id != owner.id
             or not parts[2].isdigit()
             or req.revision != int(parts[2])
-            or req.status in TERMINAL
             or req.card_message_id != cb.message.message_id
         ):
             await notice(s, self.vault, update.update_id, owner.id, "stale", cb.id)
             return
         p, action = self.vault.open_json(req.payload_cipher), parts[3]
+        if action == "transcript_back" or action.startswith("transcript."):
+            from app.event_cards import transcript_pages
+
+            pages = transcript_pages(p)
+            page = action.partition(".")[2]
+            if pages and (action == "transcript_back" or page.isdigit() and int(page) < len(pages)):
+                if action == "transcript_back":
+                    p.pop("transcript_page", None)
+                else:
+                    p["transcript_page"] = int(page)
+                p["callback_id"] = cb.id
+                req.payload_cipher = self.vault.seal_json(p)
+                req.card_version += 1
+                await enqueue(s, req, "card")
+            return
+        if req.status in TERMINAL:
+            await notice(s, self.vault, update.update_id, owner.id, "stale", cb.id)
+            return
         owner.edit_calendar_id, owner.edit_expires_at = None, None
         operation = await s.get(WriteOperation, req.id)
         if req.status in ("writing", "uncertain") and action != "reconcile":
@@ -238,6 +325,13 @@ class EventFlow:
                 p["parsed"]["end_time"], p["parsed"]["end_date"] = None, None
             req.status, req.awaiting_field, p["reason"] = "awaiting", "time", "time"
         elif action == "retry" and req.status == "error" and p.get("retryable") and not operation:
+            if p.get("voice_error"):
+                req.revision += 1
+                req.status = "transcribing"
+                p["callback_id"] = cb.id
+                await self.changed(s, req, p)
+                await enqueue(s, req, "voice")
+                return
             req.status, work = ("checking" if p.get("parsed") else "parsing"), True
         elif action == "reconcile" and req.status == "uncertain" and operation:
             req.status, work = "writing", True
