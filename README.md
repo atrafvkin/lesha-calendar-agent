@@ -49,7 +49,17 @@ http слушает `0.0.0.0:$PORT`. production запускается из dock
 
 ветка `main` приватного репозитория подключена к отдельному railway-сервису. конфигурация через railway service api (снимок `deploy/railway-service.json`) задаёт dockerfile, pre-deploy `timeout 120 alembic upgrade head`, `/ready` и постоянный перезапуск. дополнительный лимит railway pre-deploy: 150 секунд. ошибка миграции прерывает выпуск.
 
-порядок: postgres и volume, переменные, домен, точный redirect google, bot token, деплой, согласие google из кнопки telegram. каждый старт повторяет только регистрацию webhook своего бота, команды и имя. polling отсутствует. без bot token работает только http-основа, webhook отвечает 503 с правильным секретом: это не считается готовым telegram-ботом.
+порядок: postgres и volume, переменные, домен, точный redirect google, bot token, деплой, согласие google из кнопки telegram. каждый старт повторяет регистрацию webhook своего бота. имя и команды предварительно сравниваются с telegram и меняются только при отличии; их rate limit не блокирует webhook. polling отсутствует. без bot token работает только http-основа, webhook отвечает 503 с правильным секретом: это не считается готовым telegram-ботом.
+
+## живая проверка подключения
+
+в railway console основного app service:
+
+```sh
+/app/.venv/bin/python -m app.verify_connection
+```
+
+команда принудительно обновляет access token, читает calendar list и проверяет сохранённые настройки. событий не читает и не изменяет. выводит только счётчики, технический статус и hash настроек, без токенов и календарных названий. для сравнения после restart/redeploy повторить с `--expect-preferences` и hash из первого запуска; несовпадение завершает проверку с ошибкой.
 
 ## дальнейшая работа
 
