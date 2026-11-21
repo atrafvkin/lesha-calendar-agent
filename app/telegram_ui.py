@@ -11,6 +11,7 @@ from app.db import Calendar, OAuthState, TelegramUpdate, ensure_owner, lock_owne
 from app.google import GoogleProblem
 from app.rules import Section, UserRules
 from app.security import authorized
+from app.time_display import timezone_label
 
 TEXT = json.loads(Path(__file__).with_name("messages.json").read_text())
 LABEL = TEXT["labels"]
@@ -137,7 +138,7 @@ class TelegramUI:
                     state = "reauthorize"
             result = TEXT["status"].format(
                 google=TEXT["google_states"][state],
-                timezone=owner.timezone,
+                timezone=timezone_label(owner.timezone),
                 duration=owner.default_duration_minutes,
                 morning=owner.morning_time,
                 event_mode=TEXT["event_modes"][self.settings.event_write_mode],
@@ -164,7 +165,7 @@ class TelegramUI:
             return view(result)
         if data == "timezone":
             return view(
-                TEXT["timezone"].format(timezone=owner.timezone),
+                TEXT["timezone"].format(timezone=timezone_label(owner.timezone)),
                 [[button(city, "tz:" + zone)] for zone, city in TEXT["timezones"].items()]
                 + [nav()],
             )
@@ -173,7 +174,9 @@ class TelegramUI:
             if zone not in TEXT["timezones"]:
                 return view(TEXT["invalid_button"])
             owner.timezone = UserRules(timezone=zone).timezone
-            return view(TEXT["timezone_saved"].format(timezone=zone), [nav("timezone")])
+            return view(
+                TEXT["timezone_saved"].format(timezone=timezone_label(zone)), [nav("timezone")]
+            )
         if data and (data == "calendars" or data == "refresh" or data.startswith("page:")):
             if data in ("calendars", "refresh"):
                 try:

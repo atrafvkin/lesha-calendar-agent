@@ -397,6 +397,12 @@ def simple_answer(
             return None
         p["recurrence"] = dict(p["recurrence"], weekdays=sorted(set(days)))
     elif field == "timezone":
+        offset_text = text.casefold()
+        if offset_text.startswith("(") and offset_text.endswith(")"):
+            offset_text = offset_text[1:-1].strip()
+        offset = re.fullmatch(r"utc([+-])(\d{1,2})(?::(\d{2}))?", offset_text)
+        if offset:
+            text = f"{offset[1]}{int(offset[2]):02d}:{int(offset[3] or 0):02d}"
         try:
             zone(text)
         except (ValueError, ZoneInfoNotFoundError):

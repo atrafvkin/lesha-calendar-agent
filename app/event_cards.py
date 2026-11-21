@@ -2,6 +2,7 @@ from datetime import datetime
 
 from app.event_rules import zone
 from app.telegram_ui import TEXT, button
+from app.time_display import timezone_label
 
 
 def callback(request, action):
@@ -22,7 +23,7 @@ def transcript_pages(payload):
     return pages
 
 
-def known_details(parsed, payload):
+def known_details(parsed, payload, show_timezone=True):
     t = TEXT["events"]["known"]
     values = {"date": parsed.get("date") or parsed.get("partial_date")}
     if parsed.get("exact_start"):
@@ -33,11 +34,16 @@ def known_details(parsed, payload):
         values["duration"] = parsed.get("duration_minutes") or payload.get(
             "default_duration_minutes"
         )
-    values["timezone"] = (
-        parsed.get("timezone")
-        if parsed.get("timezone_explicit")
-        else payload.get("timezone_snapshot")
-    )
+    if show_timezone:
+        name = (
+            parsed.get("timezone")
+            if parsed.get("timezone_explicit")
+            else payload.get("timezone_snapshot")
+        )
+        reference = payload.get("resolved", {}).get("start") or payload.get("received_at")
+        if parsed.get("date"):
+            reference = parsed["date"] + "T" + (parsed.get("start_time") or "12:00")
+        values["timezone"] = timezone_label(name, reference)
     selected = next(
         (c for c in payload.get("calendars", []) if c["id"] == parsed.get("calendar_id")),
         None,
@@ -179,7 +185,7 @@ def card(request, payload):
     else:
         body = t.get(status, t["parsing"])
     if parsed and status in ("awaiting", "checking", "conflict", "writing", "uncertain", "error"):
-        details = known_details(parsed, payload)
+        details = known_details(parsed, payload, show_timezone=status != "conflict")
         if details:
             body = details + "\n\n" + body
     if status not in (
