@@ -1,6 +1,6 @@
 # работа над проектом
 
-- требования владельца: `docs/product-spec.md`. принятые решения: `docs/decisions.md`, фактическая приёмка: `docs/stage-01-report.md`, `docs/stage-02-report.md`, `docs/stage-03-report.md` и `docs/stage-04a-report.md`.
+- требования владельца: `docs/product-spec.md`. принятые решения: `docs/decisions.md`, фактическая приёмка: `docs/stage-01-report.md`, `docs/stage-02-report.md`, `docs/stage-03-report.md`, `docs/stage-04a-report.md` и `docs/stage-04b-report.md`.
 - только ресурсы `lesha-calendar-agent`; соседние боты, их базы и webhook не менять.
 - тексты и кнопки в `app/messages.json`, типы правил в `app/rules.py`, пользовательские настройки в postgres. defaults не должны перезаписывать сохранённое при старте.
 - `uv sync --frozen`, `uv run ruff check .`, `uv run ruff format --check .`, `uv run pytest -q`. полный набор требует отдельный `TEST_DATABASE_URL`; проверки миграций: `uv run python scripts/check_migrations.py`.
@@ -14,8 +14,10 @@
 
 - завершённый этап 3, ветка `codex/stage-03-recurring-events`, план `docs/stage-03-plan.md`. бессрочность не ограничивать 90 днями: это только окно проверки. серия имеет один parent id, код формирует rrule, проверяет все даты окна и подтверждает найденные recurrence/timeZone. старые одиночные payload совместимы.
 
-- рабочий выпуск этапа 4a: `748fab0f1b7cedee1e2dcae461415c1c55ceeb39`, ветка `codex/stage-04a-voice`, source railway явно закреплён на нём. deployment `fe7ebcf0-8ab6-4d85-88a3-fe661f7650c1`. не предполагать, что default branch или один push обновляет production. документы после приёмки могут быть более поздним commit.
+- предыдущий рабочий выпуск этапа 4a: `748fab0f1b7cedee1e2dcae461415c1c55ceeb39`, ветка `codex/stage-04a-voice`, исторический source pin этапа 4a. deployment `fe7ebcf0-8ab6-4d85-88a3-fe661f7650c1`. не предполагать, что default branch или один push обновляет production. документы после приёмки могут быть более поздним commit.
 
-- этап 4a завершён: `VOICE_ENABLED=true`, `OPENAI_TRANSCRIPTION_MODEL=gpt-transcribe`, основной parser `gpt-6-luna`. обычный/пересланный telegram voice и голосовые уточнения; checkpoint расшифровки перед прежним pipeline. лимиты 300 секунд/20 mb/4000 символов. при любых изменениях сохранять допуск до скачивания, временные файлы/finally, счётчик speech до api и revision/lease fencing. 123 теста в ci, живая приёмка и очистка в `docs/stage-04a-report.md`; owner, recurring и voice включены. изображения/pdf/ссылки остаются будущими подэтапами.
+- этап 4a завершён: `VOICE_ENABLED=true`, `OPENAI_TRANSCRIPTION_MODEL=gpt-transcribe`, основной parser `gpt-6-luna`. обычный/пересланный telegram voice и голосовые уточнения; checkpoint расшифровки перед прежним pipeline. лимиты 300 секунд/20 mb/4000 символов. при любых изменениях сохранять допуск до скачивания, временные файлы/finally, счётчик speech до api и revision/lease fencing. 123 теста в ci, живая приёмка и очистка в `docs/stage-04a-report.md`; owner, recurring и voice включены. изображения реализованы в этапе 4b; pdf/ссылки остаются будущими подэтапами.
 
 - этап 4b: план `docs/stage-04b-plan.md`, факты `docs/stage-04b-report.md`. image adapter → encrypted batch/album registry → one multimodal parse → saved result → прежний pipeline. не смешивать relative date из пикселей с caption reference_at. перед оплатой проверять owner/private, active/reply, лимиты и revision/lease. регистр альбомов не удалять при terminal: late message не должен создавать новую заявку. png/jpeg/webp, 5/10mb/30mb, без ocr. сохранять voice/recurring и прежний stable writer. production не считать выпущенным до фактов в отчёте.
+
+- фактический source pin после этапа 4b: `8770c7b7ab6058bf8443a4a2fa4019ffb9fe4a0f`, ветка `codex/stage-04b-images`, deployment `e88ec61b-3370-46b3-8c4d-85622437aeaa`. owner, image, voice и recurring включены. ci: 177 passed. живая приёмка частичная: 3 записи и restart подтверждены/очищены, остальные сценарии и повторные owner smoke checks требуют завершения. не выдавать этап за полностью принятый. уточнение разрешения browser telegram tests после новых правил владельца ожидает ответа, детали в stage-04b-report.
