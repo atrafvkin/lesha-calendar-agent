@@ -226,10 +226,17 @@ MONTHS = {
 
 
 def conversational_date_time(parsed, field, text, reference_at=None, timezone_name="Europe/Moscow"):
-    """Exact owner answer grammar; yearless dates never acquire an inferred year."""
+    """Exact owner answers; request-year default is applied separately."""
     if field not in ("date", "time"):
         return None
     raw = text.casefold().strip().rstrip(".!?").strip()
+    duration = None
+    duration_match = re.search(r"\s+на\s+(\d{1,4})\s*(мин(?:ут(?:а|ы)?)?|ч(?:ас(?:а|ов)?)?)$", raw)
+    if duration_match:
+        duration = int(duration_match[1]) * (60 if duration_match[2].startswith("ч") else 1)
+        if not 1 <= duration <= 1440:
+            return None
+        raw = raw[: duration_match.start()].strip()
     clock_match = re.search(r"(?:^|\s)(?:в\s+)?(\d{1,2}:\d{2})$", raw)
     clock = None
     if clock_match:
@@ -238,6 +245,8 @@ def conversational_date_time(parsed, field, text, reference_at=None, timezone_na
         except ValueError:
             return None
         raw = raw[: clock_match.start()].strip()
+    if duration is not None and clock is None:
+        return None
     day = None
     partial = None
     if raw in ("сегодня", "завтра", "послезавтра") and reference_at:
@@ -298,6 +307,8 @@ def conversational_date_time(parsed, field, text, reference_at=None, timezone_na
             p["recurrence"] = dict(p["recurrence"], start_mode="not_before")
     if clock:
         p.update(start_time=clock, exact_start=True)
+    if duration is not None:
+        p.update(duration_minutes=duration, end_time=None, end_date=None)
     p["missing_fields"] = []
     p["ambiguities"] = []
     return p

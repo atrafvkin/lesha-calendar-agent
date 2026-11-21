@@ -190,3 +190,40 @@ async def test_complex_answer_cannot_supply_an_unstated_year(db, proposal):
     assert p["parsed"]["date"].startswith(p["received_at"][:4])
     assert p["parsed"]["start_time"] == "13:00"
     assert h.events.insert_calls == 1
+
+
+@pytest.mark.parametrize(
+    "suffix,minutes",
+    [("20 минут", 20), ("30 мин", 30), ("1 час", 60), ("2 часа", 120), ("3 ч", 180)],
+)
+def test_exact_time_and_duration_keeps_date(proposal, suffix, minutes):
+    proposal.update(end_time="16:30", end_date="2026-11-22")
+    original = deepcopy(proposal)
+    result = simple_answer(proposal, "time", "в 06:10 на " + suffix)
+    assert result["date"] == original["date"]
+    assert result["start_time"] == "06:10" and result["exact_start"]
+    assert result["duration_minutes"] == minutes
+    assert result["end_time"] is None and result["end_date"] is None
+    assert proposal == original
+
+
+@pytest.mark.parametrize("answer", ["в 06:10 на 0 минут", "в 06:10 на 25 часов", "на 20 минут"])
+def test_invalid_duration_is_not_silently_accepted(proposal, answer):
+    assert simple_answer(proposal, "time", answer) is None
+
+
+async def test_live_time_duration_answer_needs_no_second_parser_call(db, proposal):
+    proposal.update(start_time=None, exact_start=False)
+    h = await setup(db, proposal)
+    await h.flow.accept(incoming(text="тест нового диалога 28 ноября"))
+    await drain(h)
+    req = await request(h)
+    assert req.awaiting_field == "time"
+    await h.flow.accept(incoming(uid=2, text="в 06:10 на 20 минут"))
+    await drain(h)
+    req = await request(h)
+    p = h.vault.open_json(req.payload_cipher)
+    assert req.status == "succeeded" and req.parse_calls == 1
+    assert h.parser.parse.await_count == 1 and h.events.insert_calls == 1
+    assert p["resolved"]["start"].endswith("T06:10:00+03:00")
+    assert p["resolved"]["end"].endswith("T06:30:00+03:00")
