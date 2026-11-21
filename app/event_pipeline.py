@@ -173,7 +173,11 @@ class EventPipeline:
             )
             return False
         previous = p.get("parsed") or {}
-        if p.get("clarification") and previous.get("partial_date"):
+        if p.get("clarification") and (
+            previous.get("partial_date")
+            or not previous.get("date")
+            or previous.get("date_precision") == "yearless"
+        ):
             from app.image_dates import full_year, relative_offset
 
             if not full_year(ctx["text"]) and relative_offset(ctx["text"]) is None:

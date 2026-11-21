@@ -171,3 +171,21 @@ def test_yearless_series_cannot_use_nearest_start(proposal):
     with pytest.raises(NeedsField) as problem:
         resolve_draft(proposal, {}, [])
     assert problem.value.field == "date"
+
+
+async def test_complex_answer_cannot_supply_an_unstated_year(db, proposal):
+    h = await setup(db, proposal)
+    proposal.update(date=None, date_precision="unknown")
+    await h.flow.accept(incoming(text="встреча без даты"))
+    await drain(h)
+    h.parser.parse.return_value = (
+        dict(proposal, date="2035-11-23", date_precision="explicit", start_time="13:00"),
+        {},
+    )
+    await h.flow.accept(incoming(uid=2, text="пожалуй, 23 ноября в час дня"))
+    await drain(h)
+    req = await request(h)
+    p = h.vault.open_json(req.payload_cipher)
+    assert req.status == "awaiting" and req.awaiting_field == "date"
+    assert p["parsed"]["date"] is None and p["parsed"]["start_time"] == "13:00"
+    assert h.events.insert_calls == 0
