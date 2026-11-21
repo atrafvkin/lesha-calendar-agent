@@ -5,7 +5,7 @@ import logging
 from datetime import datetime, timedelta
 from uuid import uuid4
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from app.db import EventJob, EventRequest, lock_owner, now
@@ -67,9 +67,36 @@ class Worker:
 
     async def claim(self):
         async with self.sessions.begin() as s:
+            settings = getattr(self.handler, "settings", None)
+            if settings and settings.schedule_enabled:
+                # During a rolling upgrade an old worker may consume an unknown job kind.
+                # Repair a finished/missing perpetual job without waking a running lease.
+                await s.execute(
+                    insert(EventJob)
+                    .values(
+                        id="schedule:owner",
+                        kind="schedule",
+                        revision=1,
+                        status="pending",
+                        attempts=0,
+                        run_at=now(),
+                    )
+                    .on_conflict_do_nothing()
+                )
+                await s.execute(
+                    update(EventJob)
+                    .where(
+                        EventJob.id == "schedule:owner",
+                        EventJob.status == "done",
+                    )
+                    .values(status="pending", run_at=now(), revision=EventJob.revision + 1)
+                )
             job = await s.scalar(
                 select(EventJob)
                 .where(
+                    EventJob.kind.in_(
+                        ("work", "card", "notice", "cleanup", "voice", "image", "schedule")
+                    ),
                     EventJob.run_at <= now(),
                     or_(
                         EventJob.status == "pending",

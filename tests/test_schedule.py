@@ -247,3 +247,21 @@ async def test_expired_previous_schedule_is_recorded(db):
     await h(j)
     assert (await state(p))["retired"][0]["status"] == "expired"
     p.bot.delete_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_old_worker_consumption_during_rolling_deploy_is_repaired(db):
+    p, h, j, _ = await setup(db)
+    # Simulate the previous runtime consuming an unknown kind before it is drained.
+    async with p.sessions.begin() as s:
+        row = await s.get(EventJob, JOB_ID)
+        row.status = "done"
+        row.lease_token = None
+        row.lease_until = None
+    h.settings = p.settings
+    worker = Worker(p.sessions, h)
+    new = await worker.claim()
+    assert new and new.kind == "schedule" and new.revision > j.revision
+    assert await worker.claim() is None
+    await h(new)
+    assert (await state(p))["delivery"] == "delivered"
