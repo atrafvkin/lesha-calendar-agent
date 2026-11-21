@@ -296,6 +296,7 @@ async def test_notice_arriving_during_cleanup_is_not_lost(db, proposal):
 
 async def test_schedule_receipt_cleanup_requires_fresh_delivered_replacement(db, proposal):
     from app.db import ScheduleState
+    from app.schedule import JOB_ID, wake_schedule
 
     h = await dialog_setup(db, proposal)
     await h.flow.accept(message(1, "встреча"))
@@ -307,6 +308,9 @@ async def test_schedule_receipt_cleanup_requires_fresh_delivered_replacement(db,
     async with h.sessions.begin() as s:
         row = await s.get(EventRequest, req.id)
         p = h.vault.open_json(row.payload_cipher)
+        await wake_schedule(s, h.settings)
+        schedule_job = await s.get(EventJob, JOB_ID)
+        schedule_job.run_at = now() + timedelta(days=1)
         p["dialog"]["messages"][str(final_id)]["sent_at"] = (
             now() - timedelta(minutes=1)
         ).isoformat()
