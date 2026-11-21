@@ -121,7 +121,7 @@
     "anyway": "создать всё равно",
     "change_time": "указать другое время",
     "conflict": "в это время уже есть встречи:\n{conflicts}\n\nсоздать новую встречу несмотря на пересечение?",
-    "conflict_item": "• {title}\n  {start} → {end}\n  {calendar}",
+    "conflict_item": "• {title}\n  {start}–{end}\n  {calendar}",
     "more_conflicts": "\nпоказаны первые 8 пересечений; согласие относится ко всем найденным пересечениям.",
     "success": "добавлено\nдата: {date}\nначало: {start}\nокончание: {end}\nчасовой пояс: {timezone}\nкалендарь: {calendar}\n{link}",
     "test_mode": "\n\nтестовый режим: запись только в отдельный тестовый календарь.",

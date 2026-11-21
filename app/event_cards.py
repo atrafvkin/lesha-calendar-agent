@@ -72,7 +72,7 @@ def known_details(parsed, payload):
 def checked_period(draft):
     tz = zone(draft["timezone"])
     start, end = (
-        datetime.fromisoformat(draft[k]).astimezone(tz).strftime("%d.%m.%Y %H:%M %z")
+        datetime.fromisoformat(draft[k]).astimezone(tz).strftime("%d.%m.%Y %H:%M")
         for k in ("checked_from", "checked_until")
     )
     template = "series_window" if draft["has_unchecked"] else "series_all_checked"
@@ -128,17 +128,18 @@ def card(request, payload):
             item = dict(c)
             item["title"] = item.get("title") or t["busy_untitled"]
             tz = zone(payload["resolved"]["timezone"])
-            for field in ("start", "end"):
-                item[field] = (
-                    datetime.fromisoformat(c[field]).astimezone(tz).strftime("%d.%m.%Y %H:%M %z")
-                )
+            start, end = [
+                datetime.fromisoformat(c[field]).astimezone(tz) for field in ("start", "end")
+            ]
+            item["start"] = start.strftime("%d.%m.%Y %H:%M")
+            item["end"] = end.strftime("%H:%M" if start.date() == end.date() else "%d.%m.%Y %H:%M")
             lines.append(t["conflict_item"].format(**item))
             if c.get("occurrence"):
                 lines.append(
                     t["series_occurrence"].format(
                         value=datetime.fromisoformat(c["occurrence"])
                         .astimezone(tz)
-                        .strftime("%d.%m.%Y %H:%M %z")
+                        .strftime("%d.%m.%Y %H:%M")
                     )
                 )
         template = "series_conflict" if payload["resolved"].get("recurrence") else "conflict"
