@@ -248,3 +248,23 @@ async def test_recurring_exception_cancel_and_repeat_no_duplicate():
     assert changes[0]["before"]["start"] == cancelled["originalStartTime"]
     assert changes[0]["before"]["end"]["dateTime"] == "2026-12-05T11:00:00+03:00"
     assert await h.page(c, state, {"series"}) == []
+
+
+def test_long_description_change_is_not_silently_truncated():
+    assert projection(event(description="x" * 5000 + "a")) != projection(
+        event(description="x" * 5000 + "b")
+    )
+
+
+@pytest.mark.asyncio
+async def test_cleanup_continues_past_already_deleted_notifications(db):
+    p, h, j, clock = await setup(db)
+    p.events.request.return_value = response()
+    await h(j)
+    data = await saved(p)
+    expiry = (clock[0] - timedelta(minutes=1)).isoformat()
+    data["delivered"] = [dict(id=i, status="deleted", expires=expiry) for i in range(5)]
+    data["delivered"].append(dict(id=999, status="sent", expires=expiry))
+    assert await h.save(j, data)
+    await h(j)
+    p.bot.delete_message.assert_awaited_once_with(chat_id=1234, message_id=999, request_timeout=10)

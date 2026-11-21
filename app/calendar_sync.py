@@ -43,7 +43,10 @@ def projection(event):
         "start": event.get("start", {}),
         "end": event.get("end", {}),
         "location": str(event.get("location", ""))[:1000],
-        "description": str(event.get("description", ""))[:4000],
+        "description": hashlib.sha256(str(event.get("description", "")).encode()).hexdigest(),
+        "details": hashlib.sha256(
+            json.dumps([event.get("summary"), event.get("location")], ensure_ascii=False).encode()
+        ).hexdigest(),
         "recurrence": event.get("recurrence", []),
         "status": event.get("status", "confirmed"),
         "uid": event.get("iCalUID"),
@@ -226,9 +229,12 @@ class CalendarSync:
             data["due"] = None
         # Delete only acknowledged notification IDs, even if notifications were disabled.
         delivered = data.setdefault("delivered", [])
-        for item in delivered[:5]:
-            if item["status"] != "sent" or datetime.fromisoformat(item["expires"]) > stamp:
-                continue
+        due_deletions = [
+            item
+            for item in delivered
+            if item["status"] == "sent" and datetime.fromisoformat(item["expires"]) <= stamp
+        ]
+        for item in due_deletions[:5]:
             if not await self.save(job, data):
                 return stamp
             try:
