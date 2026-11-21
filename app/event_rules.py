@@ -205,7 +205,10 @@ def conversational_date_time(parsed, field, text, reference_at=None, timezone_na
     partial = None
     if raw in ("сегодня", "завтра", "послезавтра") and reference_at:
         try:
-            day = datetime.fromisoformat(reference_at).astimezone(zone(timezone_name)).date()
+            answer_zone = (
+                parsed.get("timezone") if parsed.get("timezone_explicit") else timezone_name
+            )
+            day = datetime.fromisoformat(reference_at).astimezone(zone(answer_zone or "")).date()
             day += timedelta(days=("сегодня", "завтра", "послезавтра").index(raw))
         except (ValueError, ZoneInfoNotFoundError):
             return None

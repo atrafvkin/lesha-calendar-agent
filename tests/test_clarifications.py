@@ -152,3 +152,11 @@ async def test_exhausted_budget_still_accepts_simple_and_commands(db, proposal):
     await h.flow.accept(incoming(uid=5, text="в 15:30"))
     await drain(h)
     assert (await request(h)).status == "succeeded"
+
+
+def test_relative_respects_explicit_event_timezone(proposal):
+    proposal.update(timezone="America/New_York", timezone_explicit=True)
+    result = simple_answer(
+        proposal, "date", "завтра в 15:30", "2026-11-22T23:30:00+00:00", "Europe/Moscow"
+    )
+    assert result["date"] == "2026-11-23"
