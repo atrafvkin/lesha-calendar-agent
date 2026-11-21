@@ -106,10 +106,24 @@ class Worker:
             error, repeat = type(exc).__name__, True
             log.warning("event job failed: %s", error)
         async with self.sessions.begin() as s:
-            if job.kind == "card":
+            if job.kind in ("card", "cleanup"):
                 await lock_owner(s, self.handler.settings.owner_telegram_id)
                 req = await s.get(EventRequest, job.request_id)
-                repeat = repeat or bool(req and req.card_version > req.delivered_version)
+                if job.kind == "card":
+                    repeat = repeat or bool(req and req.card_version > req.delivered_version)
+                elif req and req.status in ("succeeded", "cancelled"):
+                    dialog = self.handler.vault.open_json(req.payload_cipher).get("dialog", {})
+                    # A late delivery can append an ID while this cleanup is running.
+                    # Recheck under the same owner lock used to enqueue it.
+                    repeat = repeat or bool(
+                        dialog.get("final_message_id")
+                        and any(
+                            item["cleanup"] == "pending"
+                            and item["role"] != "final"
+                            and int(key) != dialog["final_message_id"]
+                            for key, item in dialog.get("messages", {}).items()
+                        )
+                    )
             saved = await s.get(EventJob, job.id, with_for_update=True)
             if saved.lease_token != job.lease_token:
                 return True

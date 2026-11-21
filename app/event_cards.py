@@ -165,7 +165,7 @@ def card(request, payload):
         return success_card(request, payload, rows)
     elif status == "cancelled":
         return {
-            "text": "заявка отменена",
+            "text": t["receipt"]["cancelled"],
             "reply_markup": {"inline_keyboard": [[button(TEXT["labels"]["menu"], "menu")]]},
         }
     elif status == "error":
@@ -216,9 +216,9 @@ def duration_label(start, end):
     hours, minutes = divmod(minutes, 60)
     parts = []
     if hours:
-        parts.append(f"{hours} {plural(hours, 'час', 'часа', 'часов')}")
+        parts.append(f"{hours} {plural(hours, *TEXT['events']['receipt']['hours'])}")
     if minutes or not parts:
-        parts.append(f"{minutes} {plural(minutes, 'минута', 'минуты', 'минут')}")
+        parts.append(f"{minutes} {plural(minutes, *TEXT['events']['receipt']['minutes'])}")
     return " ".join(parts)
 
 
@@ -226,6 +226,7 @@ def success_card(request, payload, rows):
     from html import escape
     from urllib.parse import urlsplit
 
+    t = TEXT["events"]["receipt"]
     d = payload["resolved"]
     tz = zone(d["timezone"])
     start, end = [datetime.fromisoformat(d[k]).astimezone(tz) for k in ("start", "end")]
@@ -239,21 +240,21 @@ def success_card(request, payload, rows):
         title = f'<a href="{escape(link, quote=True)}">{title}</a>'
     time_range = start.strftime("%H:%M") + "–" + end.strftime("%H:%M")
     if start.date() != end.date():
-        time_range += " (до " + end.strftime("%d.%m.%Y") + ")"
+        time_range += t["overnight"].format(date=end.strftime("%d.%m.%Y"))
     lines = [f"<b>{title}</b>", ""]
     recurring = d.get("recurrence")
     if recurring:
         parsed = payload["parsed"]["recurrence"]
         days = ", ".join(TEXT["events"]["weekdays"][i] for i in sorted(set(parsed["weekdays"])))
-        lines.append(f"<b>повторение:</b> {escape(days)}")
+        lines.append(f"<b>{t['repeat']}:</b> {escape(days)}")
     else:
-        lines.append(f"<b>дата:</b> {start:%d.%m.%Y}")
+        lines.append(f"<b>{t['date']}:</b> {start:%d.%m.%Y}")
     lines += [
-        f"<b>время:</b> {time_range}",
-        f"<b>продолжительность:</b> {duration_label(start, end)}",
+        f"<b>{t['time']}:</b> {time_range}",
+        f"<b>{t['duration']}:</b> {duration_label(start, end)}",
     ]
     if recurring:
-        lines.append(f"<b>первая встреча:</b> {start:%d.%m.%Y}")
+        lines.append(f"<b>{t['first']}:</b> {start:%d.%m.%Y}")
         # Finite series checked in full have their actual last local occurrence saved.
         until = parsed.get("until_date")
         if until:
@@ -270,15 +271,15 @@ def success_card(request, payload, rows):
                     last += timedelta(days=1)
                     while last.weekday() not in days:
                         last += timedelta(days=1)
-                ending = last.strftime("%d.%m.%Y") + f" ({count} встреч)"
+                ending = last.strftime("%d.%m.%Y") + t["count"].format(count=count)
             except OverflowError:
-                ending = f"после {count} встреч"
+                ending = t["after_count"].format(count=count)
         else:
-            ending = "без даты окончания"
-        lines.append(f"<b>окончание серии:</b> {ending}")
-    lines.append(f"<b>календарь:</b> {escape(payload['calendar_title'])}")
+            ending = t["infinite"]
+        lines.append(f"<b>{t['ending']}:</b> {ending}")
+    lines.append(f"<b>{t['calendar']}:</b> {escape(payload['calendar_title'])}")
     if recurring and d.get("has_unchecked"):
-        lines += ["", "пересечения проверены только на первые 90 дней."]
+        lines += ["", t["window"]]
     return {
         "text": "\n".join(lines),
         "reply_markup": {"inline_keyboard": rows},
