@@ -58,8 +58,41 @@ def recurrence_hint(text):
     )
 
 
+def apply_current_year(parsed, context):
+    """Default only a known month/day, anchored to this request, never wall-clock now."""
+    if parsed.get("date_precision") != "yearless":
+        return parsed
+    partial = parsed.get("partial_date")
+    if not partial and parsed.get("date"):
+        try:
+            partial = date.fromisoformat(parsed["date"]).strftime("%d.%m")
+        except ValueError:
+            return parsed
+    if not partial or not context.get("received_at"):
+        return parsed
+    try:
+        name = (
+            parsed.get("timezone")
+            if parsed.get("timezone_explicit")
+            else context["timezone_snapshot"]
+        )
+        year = datetime.fromisoformat(context["received_at"]).astimezone(zone(name or "")).year
+        day = datetime.strptime(partial + "." + str(year), "%d.%m.%Y").date()
+    except (ValueError, ZoneInfoNotFoundError):
+        parsed["date"] = None
+        return parsed
+    parsed.update(date=day.isoformat(), date_precision="explicit", partial_date=None)
+    parsed["ambiguities"] = [
+        a
+        for a in parsed.get("ambiguities", [])
+        if not ("year" in a.casefold() or "год" in a.casefold())
+    ]
+    return parsed
+
+
 def resolve_draft(parsed, context, calendars):
     """Returns validated instants or a concrete clarification, never a guessed date."""
+    apply_current_year(parsed, context)
     if parsed["date_precision"] == "yearless" or (
         parsed.get("partial_date") and not parsed.get("date")
     ):
@@ -270,11 +303,15 @@ def conversational_date_time(parsed, field, text, reference_at=None, timezone_na
     return p
 
 
-def simple_answer(parsed, field, text, reference_at=None, timezone_name="Europe/Moscow"):
+def simple_answer(
+    parsed, field, text, reference_at=None, timezone_name="Europe/Moscow", year_reference_at=None
+):
     """Return a copied draft for exact slots; None means a contextual GPT clarification."""
     conversational = conversational_date_time(parsed, field, text, reference_at, timezone_name)
     if conversational is not None:
-        return conversational
+        return apply_current_year(
+            conversational, {"received_at": year_reference_at, "timezone_snapshot": timezone_name}
+        )
     p = dict(parsed)
     text = text.strip()
     if field == "time" and re.fullmatch(r"\d{1,2}:\d{2}", text):

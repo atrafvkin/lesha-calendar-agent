@@ -248,7 +248,6 @@ def confirmed_result(result, operation, request_id):
         result.get("id") != body["id"]
         or marker != request_id
         or result.get("status") == "cancelled"
-        or not result.get("htmlLink")
     ):
         raise GoogleProblem("write_uncertain")
     for field in ("start", "end"):
@@ -274,4 +273,4 @@ def confirmed_result(result, operation, request_id):
             raise ValueError("recurrence zone mismatch")
     except (ValueError, KeyError, TypeError):
         raise GoogleProblem("write_uncertain") from None
-    return {"id": result["id"], "htmlLink": result["htmlLink"]}
+    return {"id": result["id"], "htmlLink": result.get("htmlLink")}

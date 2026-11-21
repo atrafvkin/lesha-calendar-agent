@@ -50,7 +50,7 @@ def test_explicit_end_and_zone_take_priority(proposal, context):
     [
         ({"date": None}, "date"),
         ({"date": "2026-02-30"}, "date"),
-        ({"date_precision": "yearless"}, "date"),
+        ({"date_precision": "yearless", "date": None}, "date"),
         ({"date": "2026-11-19"}, "date"),
         ({"weekday": 0}, "date"),
         ({"start_time": None}, "time"),

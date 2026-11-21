@@ -135,6 +135,7 @@ class ImagePipeline:
                         p["timezone_snapshot"],
                         p.get("parsed"),
                         p.get("visual_dates", {}).get("unresolved_dates", []),
+                        p["received_at"],
                     )
                     if p["write_mode"] == "test" and not parsed["summary"].startswith("[тест]"):
                         parsed["summary"] = "[тест] " + parsed["summary"][:293]

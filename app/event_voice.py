@@ -107,6 +107,7 @@ class VoicePipeline:
                     spoken_time(text) if item["field"] == "time" else text,
                     item["reference_at"],
                     data["timezone_snapshot"],
+                    data["received_at"],
                 )
                 if answer:
                     if item["field"] != "date" or answer.get("date"):

@@ -72,6 +72,7 @@ def transport():
     return SimpleNamespace(
         send_message=AsyncMock(return_value=SimpleNamespace(message_id=10)),
         edit_message_text=AsyncMock(),
+        delete_message=AsyncMock(return_value=True),
         answer_callback_query=AsyncMock(),
     )
 
@@ -144,7 +145,7 @@ async def test_fast_inbox_duplicate_complete_and_restart(db, proposal):
     assert h.events.insert_calls == 1
     assert h.bot.send_message.await_count == 1
     last_card = h.bot.edit_message_text.call_args or h.bot.send_message.call_args
-    assert "добавлено" in last_card.kwargs["text"]
+    assert "<b>дата:</b>" in last_card.kwargs["text"]
     assert last_card.kwargs["link_preview_options"].is_disabled
     async with h.sessions() as s:
         op = await s.get(WriteOperation, req.id)

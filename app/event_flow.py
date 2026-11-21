@@ -14,6 +14,7 @@ from app.db import (
     lock_owner,
     now,
 )
+from app.event_dialog import current_button, remember_input
 from app.event_images_inbox import ImageInbox
 from app.event_queue import enqueue, notice
 from app.event_rules import simple_answer, unsupported_source
@@ -60,7 +61,9 @@ class EventFlow:
             and msg.reply_to_message.message_id == active.card_message_id
         )
         if active and (active.status != "awaiting"):
-            await notice(s, self.vault, update.update_id, owner.id, "active_request")
+            await notice(
+                s, self.vault, update.update_id, owner.id, "active_request", request=active
+            )
             return
         if active and p.get("write_mode") != self.settings.event_write_mode:
             await notice(s, self.vault, update.update_id, owner.id, "disabled")
@@ -71,7 +74,7 @@ class EventFlow:
             and active.parse_calls >= 3
             and active.awaiting_field not in SIMPLE_FIELDS
         ):
-            await notice(s, self.vault, update.update_id, owner.id, "voice_limit")
+            await notice(s, self.vault, update.update_id, owner.id, "voice_limit", request=active)
             return
         received = now()
         try:
@@ -91,6 +94,7 @@ class EventFlow:
             active.status = "transcribing"
             p.pop("approved_conflicts", None)
             p.setdefault("voices", []).append(item)
+            remember_input(p, msg)
             await self.changed(s, active, p)
             req = active
         else:
@@ -101,6 +105,7 @@ class EventFlow:
                 "write_mode": self.settings.event_write_mode,
                 "voices": [item],
             }
+            remember_input(p, msg)
             req = EventRequest(
                 id=uuid4().hex,
                 owner_id=owner.id,
@@ -163,13 +168,17 @@ class EventFlow:
                     and pending_write.status not in ("rejected", "succeeded", "test_cleaned")
                 )
             ):
-                await notice(s, self.vault, update.update_id, owner.id, "write_in_progress")
+                await notice(
+                    s, self.vault, update.update_id, owner.id, "write_in_progress", request=active
+                )
                 return True
             if command == "/cancel":
                 if active:
                     active.revision += 1
                     active.status = "cancelled"
-                    await self.changed(s, active, self.vault.open_json(active.payload_cipher))
+                    p = self.vault.open_json(active.payload_cipher)
+                    remember_input(p, msg)
+                    await self.changed(s, active, p)
                 else:
                     await notice(s, self.vault, update.update_id, owner.id, "no_active")
                 return True
@@ -211,11 +220,13 @@ class EventFlow:
                         text,
                         source_metadata(msg, now(), p["timezone_snapshot"])["reference_at"],
                         p["timezone_snapshot"],
+                        p["received_at"],
                     )
                     if p.get("parsed")
                     else None
                 )
                 if active.status == "awaiting":
+                    remember_input(p, msg)
                     if answer and (active.awaiting_field != "date" or answer.get("date")):
                         clear_visual_answer(p, active.awaiting_field)
                     previous_field = active.awaiting_field
@@ -238,7 +249,9 @@ class EventFlow:
                         active.awaiting_field = previous_field
                     await self.changed(s, active, p, work=active.status != "error")
                 else:
-                    await notice(s, self.vault, update.update_id, owner.id, "active_request")
+                    await notice(
+                        s, self.vault, update.update_id, owner.id, "active_request", request=active
+                    )
                 return True
             if self.settings.event_write_mode == "off":
                 await notice(s, self.vault, update.update_id, owner.id, "disabled")
@@ -250,6 +263,7 @@ class EventFlow:
                 "default_duration_minutes": owner.default_duration_minutes,
                 "write_mode": self.settings.event_write_mode,
             }
+            remember_input(payload, msg)
             req = EventRequest(
                 id=uuid4().hex,
                 owner_id=owner.id,
@@ -274,7 +288,7 @@ class EventFlow:
             not req
             or req.owner_id != owner.id
             or not parts[2].isdigit()
-            or req.revision != int(parts[2])
+            or not current_button(req, self.vault.open_json(req.payload_cipher), int(parts[2]))
             or req.card_message_id != cb.message.message_id
         ):
             await notice(s, self.vault, update.update_id, owner.id, "stale", cb.id)

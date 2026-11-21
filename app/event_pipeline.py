@@ -4,14 +4,13 @@ from datetime import datetime
 from uuid import uuid4
 
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import InlineKeyboardMarkup, LinkPreviewOptions
 
 from app.db import DraftRevision, EventJob, EventRequest, WriteOperation, lock_owner, now
-from app.event_cards import card
+from app.event_dialog import DialogDelivery, remember
 from app.event_flow import TERMINAL
 from app.event_images import ImagePipeline
 from app.event_queue import enqueue
-from app.event_rules import NeedsField, recurrence_hint, resolve_draft
+from app.event_rules import NeedsField, apply_current_year, recurrence_hint, resolve_draft
 from app.event_voice import VoicePipeline
 from app.google import GoogleProblem
 from app.google_events import confirmed_result, event_body
@@ -26,6 +25,7 @@ class EventPipeline:
     def __init__(self, settings, sessions, vault, bot, parser, events, voice=None, images=None):
         self.settings, self.sessions, self.vault = settings, sessions, vault
         self.bot, self.parser, self.events = bot, parser, events
+        self.dialog = DialogDelivery(self)
         self.voice = VoicePipeline(self, voice or VoiceService(settings, bot))
         self.images = ImagePipeline(self, images or ImageService(bot))
 
@@ -75,6 +75,8 @@ class EventPipeline:
             return req, self.vault.open_json(req.payload_cipher)
 
     async def __call__(self, job):
+        if job.kind == "cleanup":
+            return await self.dialog.cleanup(job)
         if job.kind == "card":
             return await self.deliver_card(job)
         if job.kind == "notice":
@@ -87,9 +89,17 @@ class EventPipeline:
                 except TelegramBadRequest:
                     pass
             else:
-                await self.bot.send_message(
+                sent = await self.bot.send_message(
                     chat_id=p["owner_id"], text=TEXT["events"][p["template"]]
                 )
+                if job.request_id:
+
+                    async def saved_notice(s, row, data):
+                        remember(data, sent.message_id, "notice", now().isoformat())
+                        if row.status in ("succeeded", "cancelled"):
+                            await enqueue(s, row, "cleanup")
+
+                    await self.mutate(job, saved_notice, allow_revision=True)
             return False
         req, p = await self.snapshot(job)
         if req is None:
@@ -172,18 +182,19 @@ class EventPipeline:
                 job, "awaiting", awaiting_field=p.get("clarification_field", "date")
             )
             return False
-        previous = p.get("parsed") or {}
-        if p.get("clarification") and (
-            previous.get("partial_date")
-            or not previous.get("date")
-            or previous.get("date_precision") == "yearless"
-        ):
-            from app.image_dates import full_year, relative_offset
+        from app.image_dates import full_year, relative_offset
 
-            if not full_year(ctx["text"]) and relative_offset(ctx["text"]) is None:
-                parsed.update(
-                    date=None, date_precision="yearless", partial_date=previous["partial_date"]
-                )
+        previous = p.get("parsed") or {}
+        if (
+            p.get("clarification")
+            and parsed.get("date")
+            and parsed["date_precision"] == "explicit"
+            and parsed["date"] != previous.get("date")
+            and not full_year(ctx["text"])
+            and relative_offset(ctx["text"]) is None
+        ):
+            parsed["date_precision"] = "yearless"
+        apply_current_year(parsed, p)
         unresolved_visual = guard_text_clarification(parsed, p, ctx)
         if parsed["intent"] == "single" and recurrence_hint(p["text"]):
             parsed["intent"] = "unsupported"
@@ -379,39 +390,4 @@ class EventPipeline:
         return False
 
     async def deliver_card(self, job):
-        async with self.sessions() as s:
-            req = await s.get(EventRequest, job.request_id)
-            if not req or req.delivered_version >= req.card_version:
-                return False
-            p = self.vault.open_json(req.payload_cipher)
-            version = req.card_version
-        if p.get("callback_id"):
-            try:
-                await self.bot.answer_callback_query(p["callback_id"])
-            except TelegramBadRequest:
-                pass
-        rendered = card(req, p)
-        kwargs = {
-            "chat_id": req.owner_id,
-            "text": rendered["text"],
-            "reply_markup": InlineKeyboardMarkup.model_validate(rendered["reply_markup"]),
-            "link_preview_options": LinkPreviewOptions(is_disabled=True),
-        }
-        message_id = req.card_message_id
-        if message_id:
-            try:
-                await self.bot.edit_message_text(message_id=message_id, **kwargs)
-            except TelegramBadRequest as exc:
-                if "message is not modified" not in str(exc).lower():
-                    raise
-        else:
-            message_id = (await self.bot.send_message(**kwargs)).message_id
-        repeat = False
-
-        async def delivered(s, row, data):
-            nonlocal repeat
-            row.card_message_id, row.delivered_version = message_id, version
-            repeat = row.card_version > version
-
-        await self.mutate(job, delivered, allow_revision=True)
-        return repeat
+        return await self.dialog.deliver(job)

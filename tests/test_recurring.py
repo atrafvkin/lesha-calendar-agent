@@ -222,10 +222,10 @@ def test_series_card_never_claims_infinite_series_is_all_free(proposal):
         result={"htmlLink": "https://example.com/event"},
     )
     rendered = card(req, payload)
-    assert "серия добавлена" in rendered["text"]
+    assert "<b>повторение:</b>" in rendered["text"]
     assert "без даты окончания" in rendered["text"]
-    assert "последующие даты не проверялись" in rendered["text"]
-    assert "18.02.2027 19:00" in rendered["text"]
+    assert "только на первые 90 дней" in rendered["text"]
+    assert "часовой пояс" not in rendered["text"]
 
 
 def test_long_occurrence_is_checked_past_horizon(proposal):

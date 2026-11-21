@@ -120,6 +120,7 @@ async def test_insert_has_stable_id_and_no_invitations(settings):
         deepcopy(body), htmlLink="https://calendar.google.com/calendar/event?eid=synthetic"
     )
     assert confirmed_result(confirmed, op, "request")["id"] == body["id"]
+    assert confirmed_result(deepcopy(body), op, "request")["htmlLink"] is None
     confirmed["extendedProperties"]["private"]["lesha_request"] = "different-request"
     with pytest.raises(GoogleProblem, match="write_uncertain"):
         confirmed_result(confirmed, op, "request")

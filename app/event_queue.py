@@ -14,7 +14,11 @@ log = logging.getLogger("lesha")
 
 
 async def enqueue(session, request, kind="work"):
-    key = f"{request.id}:card" if kind == "card" else f"{request.id}:{request.revision}:{kind}"
+    key = (
+        f"{request.id}:{kind}"
+        if kind in ("card", "cleanup")
+        else f"{request.id}:{request.revision}:{kind}"
+    )
     await session.execute(
         insert(EventJob)
         .values(
@@ -28,17 +32,18 @@ async def enqueue(session, request, kind="work"):
         )
         .on_conflict_do_nothing()
     )
-    if kind == "card":
+    if kind in ("card", "cleanup"):
         job = await session.get(EventJob, key, with_for_update=True)
         if job.status == "done":
             job.status, job.run_at, job.attempts = "pending", now(), 0
 
 
-async def notice(session, vault, update_id, owner_id, template, callback_id=None):
+async def notice(session, vault, update_id, owner_id, template, callback_id=None, request=None):
     await session.execute(
         insert(EventJob)
         .values(
             id=f"notice:{update_id}",
+            request_id=request.id if request else None,
             kind="notice",
             revision=1,
             payload_cipher=vault.seal_json(

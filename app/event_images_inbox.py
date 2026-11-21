@@ -4,6 +4,7 @@ from datetime import timedelta
 from uuid import uuid4
 
 from app.db import EventJob, EventRequest, ImageGroup, WriteOperation, now
+from app.event_dialog import remember_input
 from app.event_queue import enqueue, notice
 from app.images import MAX_IMAGES, MAX_TOTAL, ImageProblem, group_key, image_metadata
 from app.voice import source_metadata
@@ -113,6 +114,7 @@ class ImageInbox:
     async def append(self, s, req, p, batch, update):
         msg, flow = update.message, self.flow
         batch["message_ids"].append(msg.message_id)
+        remember_input(p, msg)
         try:
             item = image_metadata(msg, now(), p["timezone_snapshot"])
             batch["items"].append(item)

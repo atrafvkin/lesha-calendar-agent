@@ -113,8 +113,6 @@ def card(request, payload):
         body = t["questions"].get(
             payload.get("reason"), t["questions"].get(field, t["questions"]["date"])
         )
-        if field == "date" and parsed.get("partial_date"):
-            body = t["questions"]["year"]
         body += "\n" + t["answer_next"]
         if field == "calendar":
             rows += [
@@ -161,19 +159,15 @@ def card(request, payload):
         else:
             rows.append([button(t["change_time"], callback(request, "time"))])
     elif status == "succeeded":
-        d = payload["resolved"]
-        start, end = datetime.fromisoformat(d["start"]), datetime.fromisoformat(d["end"])
-        body = t["success"].format(
-            date=start.strftime("%d.%m.%Y"),
-            start=start.strftime("%H:%M"),
-            end=end.strftime("%d.%m.%Y %H:%M"),
-            timezone=d["timezone"],
-            calendar=payload["calendar_title"],
-            link=payload["result"]["htmlLink"],
-        )
-        if d.get("recurrence"):
-            body = t["series_success"] + "\n" + known_details(parsed, payload)
-            body += "\n\n" + checked_period(d) + "\n" + payload["result"]["htmlLink"]
+        if transcripts:
+            rows.append([button(t["transcript_show"], callback(request, "transcript.0"))])
+        rows.append([button(TEXT["labels"]["menu"], "menu")])
+        return success_card(request, payload, rows)
+    elif status == "cancelled":
+        return {
+            "text": "заявка отменена",
+            "reply_markup": {"inline_keyboard": [[button(TEXT["labels"]["menu"], "menu")]]},
+        }
     elif status == "error":
         body = t["errors"].get(payload.get("error"), t["errors"]["generic"])
         if payload.get("retryable"):
@@ -202,4 +196,91 @@ def card(request, payload):
     return {
         "text": (heading + "\n" + body + suffix)[:4000],
         "reply_markup": {"inline_keyboard": rows},
+    }
+
+
+def plural(number, one, few, many):
+    return (
+        one
+        if number % 10 == 1 and number % 100 != 11
+        else few
+        if 2 <= number % 10 <= 4 and not 12 <= number % 100 <= 14
+        else many
+    )
+
+
+def duration_label(start, end):
+    from datetime import UTC
+
+    minutes = int((end.astimezone(UTC) - start.astimezone(UTC)).total_seconds() // 60)
+    hours, minutes = divmod(minutes, 60)
+    parts = []
+    if hours:
+        parts.append(f"{hours} {plural(hours, 'час', 'часа', 'часов')}")
+    if minutes or not parts:
+        parts.append(f"{minutes} {plural(minutes, 'минута', 'минуты', 'минут')}")
+    return " ".join(parts)
+
+
+def success_card(request, payload, rows):
+    from html import escape
+    from urllib.parse import urlsplit
+
+    d = payload["resolved"]
+    tz = zone(d["timezone"])
+    start, end = [datetime.fromisoformat(d[k]).astimezone(tz) for k in ("start", "end")]
+    title = escape(d["summary"].removeprefix("[тест] "))
+    link = payload.get("result", {}).get("htmlLink")
+    if (
+        isinstance(link, str)
+        and urlsplit(link).scheme == "https"
+        and urlsplit(link).hostname in ("www.google.com", "calendar.google.com")
+    ):
+        title = f'<a href="{escape(link, quote=True)}">{title}</a>'
+    time_range = start.strftime("%H:%M") + "–" + end.strftime("%H:%M")
+    if start.date() != end.date():
+        time_range += " (до " + end.strftime("%d.%m.%Y") + ")"
+    lines = [f"<b>{title}</b>", ""]
+    recurring = d.get("recurrence")
+    if recurring:
+        parsed = payload["parsed"]["recurrence"]
+        days = ", ".join(TEXT["events"]["weekdays"][i] for i in sorted(set(parsed["weekdays"])))
+        lines.append(f"<b>повторение:</b> {escape(days)}")
+    else:
+        lines.append(f"<b>дата:</b> {start:%d.%m.%Y}")
+    lines += [
+        f"<b>время:</b> {time_range}",
+        f"<b>продолжительность:</b> {duration_label(start, end)}",
+    ]
+    if recurring:
+        lines.append(f"<b>первая встреча:</b> {start:%d.%m.%Y}")
+        # Finite series checked in full have their actual last local occurrence saved.
+        until = parsed.get("until_date")
+        if until:
+            ending = datetime.fromisoformat(until).strftime("%d.%m.%Y")
+        elif parsed.get("count"):
+            from datetime import timedelta
+
+            count = parsed["count"]
+            days = sorted(set(parsed["weekdays"]))
+            try:
+                full_weeks, remainder = divmod(count - 1, len(days))
+                last = start.date() + timedelta(weeks=full_weeks)
+                for _ in range(remainder):
+                    last += timedelta(days=1)
+                    while last.weekday() not in days:
+                        last += timedelta(days=1)
+                ending = last.strftime("%d.%m.%Y") + f" ({count} встреч)"
+            except OverflowError:
+                ending = f"после {count} встреч"
+        else:
+            ending = "без даты окончания"
+        lines.append(f"<b>окончание серии:</b> {ending}")
+    lines.append(f"<b>календарь:</b> {escape(payload['calendar_title'])}")
+    if recurring and d.get("has_unchecked"):
+        lines += ["", "пересечения проверены только на первые 90 дней."]
+    return {
+        "text": "\n".join(lines),
+        "reply_markup": {"inline_keyboard": rows},
+        "parse_mode": "HTML",
     }

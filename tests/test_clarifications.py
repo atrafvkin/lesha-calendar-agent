@@ -81,19 +81,19 @@ async def test_partial_then_full_restart_same_card_no_extra_gpt(db, proposal, so
         before = [
             (c.id, c.section, c.busy, c.notify_changes) for c in await s.scalars(select(Calendar))
         ]
-    answer = incoming(uid=2, text="23 ноября в 13:00")
+    answer = incoming(uid=2, text="23 ноября")
     await h.flow.accept(answer)
     await h.flow.accept(answer)
     await drain(h)
     req = await request(h)
     p = h.vault.open_json(req.payload_cipher)
-    assert req.id == old.id and req.awaiting_field == "date" and not h.events.insert_calls
-    assert p["parsed"]["start_time"] == "13:00" and p["parsed"]["date"] is None
-    assert "какой год" in card(req, p)["text"]
+    assert req.id == old.id and req.awaiting_field == "time" and not h.events.insert_calls
+    assert p["parsed"]["start_time"] is None and p["parsed"]["date"].endswith("-11-23")
+    assert "время" in card(req, p)["text"]
     assert "напиши ответ следующим сообщением" in card(req, p)["text"]
     h.flow = EventFlow(h.settings, h.sessions, h.vault)
     h.worker = Worker(h.sessions, h.pipeline)
-    await h.flow.accept(incoming(uid=3, text="23.11.2035"))
+    await h.flow.accept(incoming(uid=3, text="13:00"))
     await h.flow.accept(incoming(uid=4, callback=callback(old, "cancel")))
     await drain(h)
     req = await request(h)
@@ -186,6 +186,7 @@ async def test_complex_answer_cannot_supply_an_unstated_year(db, proposal):
     await drain(h)
     req = await request(h)
     p = h.vault.open_json(req.payload_cipher)
-    assert req.status == "awaiting" and req.awaiting_field == "date"
-    assert p["parsed"]["date"] is None and p["parsed"]["start_time"] == "13:00"
-    assert h.events.insert_calls == 0
+    assert req.status == "succeeded"
+    assert p["parsed"]["date"].startswith(p["received_at"][:4])
+    assert p["parsed"]["start_time"] == "13:00"
+    assert h.events.insert_calls == 1

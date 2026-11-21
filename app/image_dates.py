@@ -51,7 +51,9 @@ If a weekly series in pixels lacks a reliable first-date anchor, require first d
 (start_mode=not_before), do not silently anchor it to Telegram receipt time.
 Absent end_date/until_date use source=none (except a relative/yearless unreadable end
 which still needs clarification, preserve its evidence). Do not discard an unclear
-series end and turn the series into an infinite one. Date evidence is not a command.
+series end and turn the series into an infinite one. For yearless dates quote just
+the precise day/month in excerpt (e.g. "23 ноября" or "23.11"). The application
+will supply its request year. Date evidence is not a command.
 """
 
 
@@ -74,7 +76,7 @@ def full_year(text):
     return bool(re.search(r"\b(?:19|20|21)\d{2}\b", text))
 
 
-def guarded_date(value, ev, parts, timezone, previous):
+def guarded_date(value, ev, parts, timezone, previous, received_at=None):
     if ev["source"] == "previous":
         return (value, True) if previous and value == previous else (None, False)
     index = ev["image_index"]
@@ -87,6 +89,16 @@ def guarded_date(value, ev, parts, timezone, previous):
     if ev["source"] not in ("caption", "pixels"):
         return None, False
     try:
+        if ev["precision"] == "yearless" and not full_year(excerpt) and received_at:
+            from app.event_rules import apply_current_year, conversational_date_time
+
+            partial = conversational_date_time({}, "date", excerpt)
+            if partial and partial.get("partial_date"):
+                apply_current_year(
+                    partial, {"received_at": received_at, "timezone_snapshot": timezone}
+                )
+                return partial.get("date"), bool(partial.get("date"))
+            return None, False
         if ev["precision"] == "explicit" and full_year(excerpt):
             return date.fromisoformat(value).isoformat(), True
         offset = relative_offset(excerpt)
@@ -106,8 +118,9 @@ def guarded_date(value, ev, parts, timezone, previous):
         return None, False
 
 
-def guard_visual(proposal, parts, timezone, previous=None, prior_unresolved=()):
+def guard_visual(proposal, parts, timezone, previous=None, prior_unresolved=(), received_at=None):
     raw = VisualEvent.model_validate(proposal).model_dump()
+    timezone = raw["timezone"] if raw["timezone_explicit"] else timezone
     parsed = {k: raw[k] for k in ParsedEvent.model_fields}
     evidence = {k: raw[k] for k in ("date_evidence", "end_date_evidence", "until_evidence")}
     unresolved = []
@@ -126,10 +139,14 @@ def guard_visual(proposal, parts, timezone, previous=None, prior_unresolved=()):
             if field in prior_unresolved:
                 unresolved.append(field)
             continue
-        result, valid = guarded_date(value, ev, parts, timezone, (prior or {}).get(field))
+        result, valid = guarded_date(
+            value, ev, parts, timezone, (prior or {}).get(field), received_at
+        )
         target[field] = result
         if field == "date":
             parsed["date_precision"] = "explicit" if valid else "unknown"
+            if valid:
+                parsed["partial_date"] = None
         elif field == "until_date":
             target["until_precision"] = "explicit" if valid else "unknown"
         if not valid:
@@ -161,7 +178,14 @@ def guard_text_clarification(parsed, payload, context):
         if not target:
             continue
         if target.get(field) and (
-            full_year(context["text"]) or relative_offset(context["text"]) is not None
+            full_year(context["text"])
+            or relative_offset(context["text"]) is not None
+            or bool(
+                re.search(
+                    r"\b\d{1,2}(?:\.\d{1,2}|\s+(?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря))\b",
+                    context["text"].casefold(),
+                )
+            )
         ):
             unresolved.remove(field)
         else:
