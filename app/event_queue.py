@@ -95,7 +95,16 @@ class Worker:
                 select(EventJob)
                 .where(
                     EventJob.kind.in_(
-                        ("work", "card", "notice", "cleanup", "voice", "image", "schedule")
+                        (
+                            "work",
+                            "card",
+                            "notice",
+                            "cleanup",
+                            "voice",
+                            "image",
+                            "schedule",
+                            "calendar_sync",
+                        )
                     ),
                     EventJob.run_at <= now(),
                     or_(
@@ -154,7 +163,7 @@ class Worker:
             saved = await s.get(EventJob, job.id, with_for_update=True)
             if saved.lease_token != job.lease_token:
                 return True
-            if job.kind == "schedule" and saved.revision != job.revision:
+            if job.kind in ("schedule", "calendar_sync") and saved.revision != job.revision:
                 repeat = now()
             saved.status = "pending" if repeat else "done"
             saved.run_at = (

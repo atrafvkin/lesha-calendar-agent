@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     image_enabled: bool = False
     schedule_enabled: bool = False
     calendar_sync_enabled: bool = False
+    change_notifications_enabled: bool = False
     openai_transcription_model: str = "gpt-transcribe"
 
     @field_validator("owner_telegram_id")

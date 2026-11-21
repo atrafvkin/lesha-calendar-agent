@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from aiogram.exceptions import TelegramBadRequest
 
+from app.calendar_sync import CalendarSync
 from app.db import DraftRevision, EventJob, EventRequest, WriteOperation, lock_owner, now
 from app.event_dialog import DialogDelivery, remember
 from app.event_flow import TERMINAL
@@ -27,6 +28,7 @@ class EventPipeline:
         self.settings, self.sessions, self.vault = settings, sessions, vault
         self.bot, self.parser, self.events = bot, parser, events
         self.schedule = Schedule(self)
+        self.calendar_sync = CalendarSync(self)
         self.dialog = DialogDelivery(self)
         self.voice = VoicePipeline(self, voice or VoiceService(settings, bot))
         self.images = ImagePipeline(self, images or ImageService(bot))
@@ -77,6 +79,8 @@ class EventPipeline:
             return req, self.vault.open_json(req.payload_cipher)
 
     async def __call__(self, job):
+        if job.kind == "calendar_sync":
+            return await self.calendar_sync(job)
         if job.kind == "schedule":
             return await self.schedule(job)
         if job.kind == "cleanup":

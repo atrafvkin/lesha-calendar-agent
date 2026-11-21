@@ -12,6 +12,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import ValidationError
 from sqlalchemy import select, text
 
+from app.calendar_sync import wake_sync
 from app.config import Settings
 from app.db import EventRequest, ensure_owner, lock_owner, make_database, now
 from app.event_flow import EventFlow
@@ -77,6 +78,7 @@ def create_app(settings=None, bot_override=None):
         async with sessions.begin() as session:
             await ensure_owner(session, settings.owner_telegram_id)
             await wake_schedule(session, settings)
+            await wake_sync(session, settings)
             if settings.schedule_enabled:
                 # Adopt only exact IDs already recorded by the request outbox, never ranges.
                 for row in await session.scalars(
