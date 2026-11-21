@@ -247,7 +247,7 @@ def test_year_uses_selected_timezone(proposal):
         proposal,
         "date",
         "23 ноября",
-        timezone="Europe/Moscow",
+        timezone_name="Europe/Moscow",
         year_reference_at="2026-12-31T22:00:00+00:00",
     )
     assert p["date"] == "2027-11-23"
