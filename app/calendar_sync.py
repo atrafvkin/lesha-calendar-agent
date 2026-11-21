@@ -248,7 +248,10 @@ class CalendarSync:
             if i["status"] == "sent"
             or datetime.fromisoformat(i["expires"]) > stamp - timedelta(days=2)
         ]
-        poll_due = datetime.fromisoformat(data.get("poll_at", stamp.isoformat())) <= stamp
+        poll_due = (
+            data.get("revision") != job.revision
+            or datetime.fromisoformat(data.get("poll_at", stamp.isoformat())) <= stamp
+        )
         if enabled and poll_due:
             for key, cal in chosen.items():
                 old = records.get(key, {})
@@ -268,6 +271,7 @@ class CalendarSync:
                     records[key] = old
                 if not await self.save(job, data):
                     return stamp
+            data["revision"] = job.revision
             data["poll_at"] = (
                 stamp
                 + timedelta(seconds=1 if any(r.get("page") for r in records.values()) else 300)
