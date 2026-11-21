@@ -105,9 +105,12 @@ class VoicePipeline:
                     data["parsed"],
                     item["field"],
                     spoken_time(text) if item["field"] == "time" else text,
+                    item["reference_at"],
+                    data["timezone_snapshot"],
                 )
                 if answer:
-                    clear_visual_answer(data, item["field"])
+                    if item["field"] != "date" or answer.get("date"):
+                        clear_visual_answer(data, item["field"])
                     data["parsed"], row.status, row.awaiting_field = answer, "checking", None
                     s.add(
                         DraftRevision(
@@ -118,8 +121,9 @@ class VoicePipeline:
                             ),
                         )
                     )
-                elif item["reply"] and row.parse_calls < 3:
+                elif row.parse_calls < 3:
                     data["clarification"] = text
+                    data["clarification_field"] = item["field"]
                     data["clarification_context"] = {
                         k: item[k]
                         for k in ("received_at", "reference_at", "origin_kind", "source_kind")
@@ -127,7 +131,7 @@ class VoicePipeline:
                     row.status, row.awaiting_field = "parsing", None
                 else:
                     row.status, row.awaiting_field = "awaiting", item["field"]
-                    data["reason"] = "voice_reply"
+                    # Keep the concrete question and the saved draft.
             item["status"] = "applied"
             row.card_version += 1
             await enqueue(s, row, "card")

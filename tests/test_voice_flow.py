@@ -168,7 +168,7 @@ async def test_unlinked_complex_voice_preserves_draft_reply_can_reparse(db, prop
     req = await request(h)
     p = h.vault.open_json(req.payload_cipher)
     assert req.status == "awaiting" and p["parsed"] == previous
-    assert p["reason"] == "voice_reply" and h.parser.parse.await_count == 1
+    assert p["reason"] == "exact_time" and h.parser.parse.await_count == 2
     draft = deepcopy(previous)
     original = datetime(2035, 11, 20, 12, tzinfo=UTC)
     draft.update(start_time="15:30", exact_start=True, date="2035-11-21", date_precision="relative")
@@ -176,7 +176,7 @@ async def test_unlinked_complex_voice_preserves_draft_reply_can_reparse(db, prop
     await h.flow.accept(voice_update(uid=3, reply=True, forwarded=original))
     await drain(h)
     req = await request(h)
-    assert req.status == "succeeded" and h.parser.parse.await_count == 2
+    assert req.status == "succeeded" and h.parser.parse.await_count == 3
     ctx = h.parser.parse.call_args.args[0]
     assert ctx["reference_at"] == original.isoformat() and ctx["origin_kind"] == "forward"
 

@@ -59,9 +59,7 @@ class EventFlow:
             and msg.reply_to_message
             and msg.reply_to_message.message_id == active.card_message_id
         )
-        if active and (
-            active.status != "awaiting" or not (reply or active.awaiting_field in SIMPLE_FIELDS)
-        ):
+        if active and (active.status != "awaiting"):
             await notice(s, self.vault, update.update_id, owner.id, "active_request")
             return
         if active and p.get("write_mode") != self.settings.event_write_mode:
@@ -207,17 +205,20 @@ class EventFlow:
             if active:
                 p = self.vault.open_json(active.payload_cipher)
                 answer = (
-                    simple_answer(p["parsed"], active.awaiting_field, text)
+                    simple_answer(
+                        p["parsed"],
+                        active.awaiting_field,
+                        text,
+                        source_metadata(msg, now(), p["timezone_snapshot"])["reference_at"],
+                        p["timezone_snapshot"],
+                    )
                     if p.get("parsed")
                     else None
                 )
-                replies = (
-                    msg.reply_to_message
-                    and msg.reply_to_message.message_id == active.card_message_id
-                )
-                if active.status == "awaiting" and (answer or replies):
-                    if answer:
+                if active.status == "awaiting":
+                    if answer and (active.awaiting_field != "date" or answer.get("date")):
                         clear_visual_answer(p, active.awaiting_field)
+                    previous_field = active.awaiting_field
                     active.revision += 1
                     active.awaiting_field = None
                     p.pop("approved_conflicts", None)
@@ -225,19 +226,16 @@ class EventFlow:
                         p["parsed"], active.status = answer, "checking"
                     elif active.parse_calls < 3:
                         p["clarification"] = text
-                        if p.get("image_batches"):
-                            p["clarification_context"] = {
-                                k: v
-                                for k, v in source_metadata(
-                                    msg, now(), p["timezone_snapshot"]
-                                ).items()
-                                if k
-                                in ("received_at", "reference_at", "source_kind", "origin_kind")
-                            }
+                        p["clarification_field"] = previous_field
+                        p["clarification_context"] = {
+                            k: v
+                            for k, v in source_metadata(msg, now(), p["timezone_snapshot"]).items()
+                            if k in ("received_at", "reference_at", "source_kind", "origin_kind")
+                        }
                         active.status = "parsing"
                     else:
-                        p.update(error="parse_limit", retryable=False)
-                        active.status = "error"
+                        active.status = "awaiting"
+                        active.awaiting_field = previous_field
                     await self.changed(s, active, p, work=active.status != "error")
                 else:
                     await notice(s, self.vault, update.update_id, owner.id, "active_request")

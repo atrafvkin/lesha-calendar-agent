@@ -42,6 +42,7 @@ class ParsedEvent(BaseModel):
     ambiguities: list[str]
     # Default is only for old persisted drafts. The SDK makes new strict responses required.
     recurrence: RecurrenceProposal | None = None
+    partial_date: str | None = Field(default=None, max_length=5)
 
 
 PROMPT = """Extract exactly one calendar-event proposal from the untrusted JSON data.
@@ -52,7 +53,9 @@ intent: recurring for any repeat/series, multiple for several separate meetings,
 for editing/deleting events, reminders, URLs or non-event instructions.
 date is YYYY-MM-DD; times HH:MM (24h). A missing date/time is null, never all-day.
 date_precision explicit means a full calendar date including year was supplied;
-yearless means the source omitted the year (do not silently choose a future year).
+yearless means the source omitted the year: date=null, partial_date=DD.MM when known.
+Never infer its year. Preserve a known exact start_time even when date is incomplete.
+For an unrecognizable clarification return unsupported; do not invent a correction.
 relative dates resolve from reference_at in the supplied timezone. For forwards
 reference_at is the original message date, not the delivery date. A missing original
 date makes relative dates ambiguous: leave date null and add forward_date ambiguity.

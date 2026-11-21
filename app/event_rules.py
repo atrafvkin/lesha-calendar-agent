@@ -166,8 +166,108 @@ def resolve_draft(parsed, context, calendars):
     }
 
 
-def simple_answer(parsed, field, text):
+MONTHS = {
+    name: i
+    for i, name in enumerate(
+        (
+            "января",
+            "февраля",
+            "марта",
+            "апреля",
+            "мая",
+            "июня",
+            "июля",
+            "августа",
+            "сентября",
+            "октября",
+            "ноября",
+            "декабря",
+        ),
+        1,
+    )
+}
+
+
+def conversational_date_time(parsed, field, text, reference_at=None, timezone_name="Europe/Moscow"):
+    """Exact owner answer grammar; yearless dates never acquire an inferred year."""
+    if field not in ("date", "time"):
+        return None
+    raw = text.casefold().strip().rstrip(".!?").strip()
+    clock_match = re.search(r"(?:^|\s)(?:в\s+)?(\d{1,2}:\d{2})$", raw)
+    clock = None
+    if clock_match:
+        try:
+            clock = time.fromisoformat(clock_match[1].zfill(5)).strftime("%H:%M")
+        except ValueError:
+            return None
+        raw = raw[: clock_match.start()].strip()
+    day = None
+    partial = None
+    if raw in ("сегодня", "завтра", "послезавтра") and reference_at:
+        try:
+            day = datetime.fromisoformat(reference_at).astimezone(zone(timezone_name)).date()
+            day += timedelta(days=("сегодня", "завтра", "послезавтра").index(raw))
+        except (ValueError, ZoneInfoNotFoundError):
+            return None
+    elif re.fullmatch(r"\d{4}", raw) and parsed.get("partial_date"):
+        try:
+            day = datetime.strptime(parsed["partial_date"] + "." + raw, "%d.%m.%Y").date()
+        except ValueError:
+            return None
+    elif raw:
+        iso = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", raw)
+        numeric = re.fullmatch(r"(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?", raw)
+        words = re.fullmatch(
+            r"(\d{1,2})\s+(" + "|".join(MONTHS) + r")(?:\s+(\d{4})(?:\s+года?)?)?", raw
+        )
+        if iso:
+            year, month, number = map(int, iso.groups())
+        elif numeric or words:
+            match = numeric or words
+            number = int(match[1])
+            month = int(match[2]) if numeric else MONTHS[match[2]]
+            year = int(match[3]) if match[3] else None
+        else:
+            return None
+        try:
+            validated = date(year if year is not None else 2000, month, number)
+        except ValueError:
+            return None
+        if year is None:
+            partial = validated.strftime("%d.%m")
+        else:
+            day = validated
+    elif clock is None:
+        return None
+    p = dict(parsed)
+    if day or partial:
+        end = None
+        if day and p.get("date") and p.get("end_date"):
+            try:
+                end = day + (date.fromisoformat(p["end_date"]) - date.fromisoformat(p["date"]))
+            except ValueError:
+                return None
+        p.update(
+            date=day.isoformat() if day else None,
+            date_precision="explicit" if day else "yearless",
+            partial_date=partial,
+            weekday=None,
+            end_date=end.isoformat() if end else None,
+        )
+        if p.get("recurrence"):
+            p["recurrence"] = dict(p["recurrence"], start_mode="not_before")
+    if clock:
+        p.update(start_time=clock, exact_start=True)
+    p["missing_fields"] = []
+    p["ambiguities"] = []
+    return p
+
+
+def simple_answer(parsed, field, text, reference_at=None, timezone_name="Europe/Moscow"):
     """Return a copied draft for exact slots; None means a contextual GPT clarification."""
+    conversational = conversational_date_time(parsed, field, text, reference_at, timezone_name)
+    if conversational is not None:
+        return conversational
     p = dict(parsed)
     text = text.strip()
     if field == "time" and re.fullmatch(r"\d{1,2}:\d{2}", text):

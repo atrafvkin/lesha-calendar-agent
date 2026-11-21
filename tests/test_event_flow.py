@@ -312,6 +312,7 @@ async def test_purpose_entry_and_unrelated_text_do_not_replace_draft(db, proposa
     req = await request(h)
     await h.flow.accept(incoming(uid=2, text="новая встреча послезавтра"))
     assert (await request(h)).id == req.id
+    await drain(h)
     async with h.sessions.begin() as s:
         owner = await s.get(Owner, 1234)
         owner.edit_calendar_id = proposal["calendar_id"]

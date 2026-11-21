@@ -24,7 +24,7 @@ def transcript_pages(payload):
 
 def known_details(parsed, payload):
     t = TEXT["events"]["known"]
-    values = {"date": parsed.get("date")}
+    values = {"date": parsed.get("date") or parsed.get("partial_date")}
     if parsed.get("exact_start"):
         values["start"] = parsed.get("start_time")
     if parsed.get("end_time"):
@@ -113,6 +113,9 @@ def card(request, payload):
         body = t["questions"].get(
             payload.get("reason"), t["questions"].get(field, t["questions"]["date"])
         )
+        if field == "date" and parsed.get("partial_date"):
+            body = t["questions"]["year"]
+        body += "\n" + t["answer_next"]
         if field == "calendar":
             rows += [
                 [button(f"{c['title'][:45]} · #{c['id']}", callback(request, f"cal.{c['id']}"))]

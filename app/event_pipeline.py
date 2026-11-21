@@ -167,6 +167,19 @@ class EventPipeline:
         )
         ctx.update(p.get("clarification_context", {}))
         parsed, meta = await self.parser.parse(ctx)
+        if p.get("clarification") and parsed["intent"] in ("unsupported", "multiple"):
+            await self.transition(
+                job, "awaiting", awaiting_field=p.get("clarification_field", "date")
+            )
+            return False
+        previous = p.get("parsed") or {}
+        if p.get("clarification") and previous.get("partial_date"):
+            from app.image_dates import full_year, relative_offset
+
+            if not full_year(ctx["text"]) and relative_offset(ctx["text"]) is None:
+                parsed.update(
+                    date=None, date_precision="yearless", partial_date=previous["partial_date"]
+                )
         unresolved_visual = guard_text_clarification(parsed, p, ctx)
         if parsed["intent"] == "single" and recurrence_hint(p["text"]):
             parsed["intent"] = "unsupported"
