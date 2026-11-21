@@ -180,3 +180,6 @@ GPT-разбор, мультимодальные обработчики, соз�
 - [Railway healthchecks](https://docs.railway.com/deployments/healthchecks)
 - [Railway pre-deploy](https://docs.railway.com/deployments/pre-deploy-command)
 - [Railway configuration](https://docs.railway.com/config-as-code/reference)
+## завершение рабочего режима, 22.11.2026
+
+актуальное задание владельца включает последовательные части a–e: постоянное расписание и утренний gpt-анализ; синхронизация/notify_changes; pdf с выбором события; безопасные публичные url; очистка тестов и owner. сводка приоритетна, выпускается отдельно. план и ограничения: final-delivery-plan.md. предыдущий запрет реализовывать этап5 в текущем задании отменён. ручные тесты владельца больше не обязательный способ приёмки каждого сценария: выполняются разрешённые api/интеграционные проверки, непроверенные telegram-входы отражаются честно.

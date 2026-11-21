@@ -17,6 +17,7 @@ from app.google_events import confirmed_result, event_body
 from app.image_dates import guard_text_clarification
 from app.images import ImageService
 from app.parser import ParseProblem
+from app.schedule import Schedule
 from app.telegram_ui import TEXT
 from app.voice import VoiceService
 
@@ -25,6 +26,7 @@ class EventPipeline:
     def __init__(self, settings, sessions, vault, bot, parser, events, voice=None, images=None):
         self.settings, self.sessions, self.vault = settings, sessions, vault
         self.bot, self.parser, self.events = bot, parser, events
+        self.schedule = Schedule(self)
         self.dialog = DialogDelivery(self)
         self.voice = VoicePipeline(self, voice or VoiceService(settings, bot))
         self.images = ImagePipeline(self, images or ImageService(bot))
@@ -75,6 +77,8 @@ class EventPipeline:
             return req, self.vault.open_json(req.payload_cipher)
 
     async def __call__(self, job):
+        if job.kind == "schedule":
+            return await self.schedule(job)
         if job.kind == "cleanup":
             return await self.dialog.cleanup(job)
         if job.kind == "card":

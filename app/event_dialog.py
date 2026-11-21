@@ -7,9 +7,10 @@ from datetime import datetime, timedelta
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import InlineKeyboardMarkup, LinkPreviewOptions
 
-from app.db import EventRequest, WriteOperation, now
+from app.db import EventRequest, ScheduleState, WriteOperation, now
 from app.event_cards import card
 from app.event_queue import enqueue
+from app.schedule import wake_schedule
 
 PROCESSING = {
     "parsing",
@@ -139,6 +140,7 @@ class DialogDelivery:
                 and not view
             ):
                 await enqueue(s, row, "cleanup")
+                await wake_schedule(s, pipe.settings)
 
         await pipe.mutate(job, saved, allow_revision=True)
         return False
@@ -157,10 +159,29 @@ class DialogDelivery:
                 and (not op or op.status not in ("succeeded", "test_cleaned"))
             ):
                 return False
+        remove_final, retry_final = False, False
+        if pipe.settings.schedule_enabled:
+            async with pipe.sessions() as s:
+                state = await s.get(ScheduleState, req.owner_id)
+                snapshot = pipe.vault.open_json(state.payload_cipher) if state else {}
+            final_item = p["dialog"].get("messages", {}).get(str(final_id), {})
+            stamp = final_item.get("sent_at")
+            if final_item.get("cleanup") == "pending" and stamp:
+                ready_at = datetime.fromisoformat(stamp) + timedelta(seconds=30)
+                success = snapshot.get("last_success_at")
+                remove_final = bool(
+                    snapshot.get("delivery") == "delivered"
+                    and not snapshot.get("unavailable")
+                    and success
+                    and datetime.fromisoformat(success) >= datetime.fromisoformat(stamp)
+                    and now() >= ready_at
+                )
+                retry_final = not remove_final
         items = [
             (key, value)
             for key, value in p["dialog"].get("messages", {}).items()
-            if value["cleanup"] == "pending" and value["role"] != "final" and int(key) != final_id
+            if value["cleanup"] == "pending"
+            and (remove_final or (value["role"] != "final" and int(key) != final_id))
         ]
         for key, item in items[:20]:
             # Lease check immediately before each external delete.
@@ -187,6 +208,8 @@ class DialogDelivery:
 
             if not await pipe.mutate(job, checkpoint, allow_revision=True):
                 return False
+        if retry_final:
+            return now() + timedelta(seconds=30)
         return len(items) > 20
 
 

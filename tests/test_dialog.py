@@ -292,3 +292,42 @@ async def test_notice_arriving_during_cleanup_is_not_lost(db, proposal):
     assert {c.kwargs["message_id"] for c in h.bot.delete_message.call_args_list} == {1001, 3001}
     p = h.vault.open_json((await request(h)).payload_cipher)
     assert p["dialog"]["messages"]["3001"]["cleanup"] == "deleted"
+
+
+async def test_schedule_receipt_cleanup_requires_fresh_delivered_replacement(db, proposal):
+    from app.db import ScheduleState
+
+    h = await dialog_setup(db, proposal)
+    await h.flow.accept(message(1, "встреча"))
+    await drain(h)
+    req = await request(h)
+    original = h.vault.open_json(req.payload_cipher)
+    final_id = original["dialog"]["final_message_id"]
+    h.settings.schedule_enabled = True
+    async with h.sessions.begin() as s:
+        row = await s.get(EventRequest, req.id)
+        p = h.vault.open_json(row.payload_cipher)
+        p["dialog"]["messages"][str(final_id)]["sent_at"] = (
+            now() - timedelta(minutes=1)
+        ).isoformat()
+        row.payload_cipher = h.vault.seal_json(p)
+        await enqueue(s, row, "cleanup")
+    await h.worker.tick()
+    assert final_id not in {c.kwargs["message_id"] for c in h.bot.delete_message.call_args_list}
+    async with h.sessions.begin() as s:
+        s.add(
+            ScheduleState(
+                owner_id=h.settings.owner_telegram_id,
+                payload_cipher=h.vault.seal_json(
+                    {
+                        "delivery": "delivered",
+                        "last_success_at": now().isoformat(),
+                        "unavailable": [],
+                    }
+                ),
+            )
+        )
+        job = await s.get(EventJob, req.id + ":cleanup")
+        job.run_at = now()
+    await h.worker.tick()
+    assert final_id in {c.kwargs["message_id"] for c in h.bot.delete_message.call_args_list}

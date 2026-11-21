@@ -7,9 +7,18 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import InlineKeyboardMarkup, Update
 from sqlalchemy import select
 
-from app.db import Calendar, OAuthState, TelegramUpdate, ensure_owner, lock_owner, now
+from app.db import (
+    Calendar,
+    OAuthState,
+    ScheduleState,
+    TelegramUpdate,
+    ensure_owner,
+    lock_owner,
+    now,
+)
 from app.google import GoogleProblem
 from app.rules import Section, UserRules
+from app.schedule import wake_schedule
 from app.security import authorized
 from app.time_display import timezone_label
 
@@ -158,6 +167,24 @@ class TelegramUI:
                     else "no"
                 ],
             )
+            result += "\nрасписание: " + LABEL["yes" if self.settings.schedule_enabled else "no"]
+            result += (
+                "\nсинхронизация: " + LABEL["yes" if self.settings.calendar_sync_enabled else "no"]
+            )
+            result += "\npdf: нет\nссылки: нет"
+            if self.settings.schedule_enabled:
+                saved = await session.get(ScheduleState, owner.id)
+                snapshot = self.vault.open_json(saved.payload_cipher) if saved else {}
+                delivery = snapshot.get("delivery")
+                result += "\nсводка: " + (
+                    "доставка не подтверждена"
+                    if delivery in ("sending", "uncertain")
+                    else "данные неполные"
+                    if snapshot.get("unavailable")
+                    else "доставлена"
+                    if delivery == "delivered"
+                    else "готовится"
+                )
             if self.settings.google_consent_mode == "testing":
                 result += TEXT["status_testing"]
             elif self.settings.google_consent_mode != "production":
@@ -174,6 +201,7 @@ class TelegramUI:
             if zone not in TEXT["timezones"]:
                 return view(TEXT["invalid_button"])
             owner.timezone = UserRules(timezone=zone).timezone
+            await wake_schedule(session, self.settings)
             return view(
                 TEXT["timezone_saved"].format(timezone=timezone_label(zone)), [nav("timezone")]
             )
@@ -210,6 +238,7 @@ class TelegramUI:
                 return view(TEXT["purpose_prompt"], [nav("cal:" + str(cal.id))])
             else:
                 return view(TEXT["invalid_button"])
+            await wake_schedule(session, self.settings)
             return self.calendar_card(cal)
         if not data and owner.edit_calendar_id and owner.edit_expires_at > now():
             cal = await self.calendar(session, owner, str(owner.edit_calendar_id))

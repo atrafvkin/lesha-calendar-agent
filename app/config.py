@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     recurring_enabled: bool = False
     voice_enabled: bool = False
     image_enabled: bool = False
+    schedule_enabled: bool = False
+    calendar_sync_enabled: bool = False
     openai_transcription_model: str = "gpt-transcribe"
 
     @field_validator("owner_telegram_id")

@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
+from datetime import timedelta
 from pathlib import Path
 
 from aiogram import Bot
@@ -9,17 +10,18 @@ from aiogram.types import BotCommand, Update
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import ValidationError
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from app.config import Settings
-from app.db import ensure_owner, lock_owner, make_database
+from app.db import EventRequest, ensure_owner, lock_owner, make_database, now
 from app.event_flow import EventFlow
 from app.event_pipeline import EventPipeline
-from app.event_queue import Worker
+from app.event_queue import Worker, enqueue
 from app.google import GoogleProblem, GoogleService
 from app.google_events import GoogleEvents
 from app.images import clean_orphan_images
 from app.parser import EventParser
+from app.schedule import wake_schedule
 from app.security import Vault, valid_secret
 from app.telegram_ui import TEXT, TelegramUI
 from app.voice import clean_orphan_audio
@@ -74,6 +76,21 @@ def create_app(settings=None, bot_override=None):
         # Seed only missing owner. A deploy never resets saved preferences.
         async with sessions.begin() as session:
             await ensure_owner(session, settings.owner_telegram_id)
+            await wake_schedule(session, settings)
+            if settings.schedule_enabled:
+                # Adopt only exact IDs already recorded by the request outbox, never ranges.
+                for row in await session.scalars(
+                    select(EventRequest).where(
+                        EventRequest.status.in_(("succeeded", "cancelled")),
+                        EventRequest.updated_at > now() - timedelta(hours=48),
+                    )
+                ):
+                    if (
+                        vault.open_json(row.payload_cipher)
+                        .get("dialog", {})
+                        .get("final_message_id")
+                    ):
+                        await enqueue(session, row, "cleanup")
         if bot and not bot_override:
             try:
                 await configure_telegram(bot, settings)

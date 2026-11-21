@@ -165,3 +165,10 @@ async def ensure_owner(session, owner_id):
 
     await session.execute(insert(Owner).values(id=owner_id).on_conflict_do_nothing())
     return await session.get(Owner, owner_id)
+
+
+class ScheduleState(Base):
+    __tablename__ = "schedule_states"
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owners.id"), primary_key=True)
+    payload_cipher: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
