@@ -160,3 +160,14 @@ def test_relative_respects_explicit_event_timezone(proposal):
         proposal, "date", "завтра в 15:30", "2026-11-22T23:30:00+00:00", "Europe/Moscow"
     )
     assert result["date"] == "2026-11-23"
+
+
+def test_yearless_series_cannot_use_nearest_start(proposal):
+    from app.event_rules import NeedsField, resolve_draft
+    from tests.test_recurring import series
+
+    series(proposal, start_mode="nearest")
+    proposal.update(date=None, date_precision="yearless", partial_date="23.11")
+    with pytest.raises(NeedsField) as problem:
+        resolve_draft(proposal, {}, [])
+    assert problem.value.field == "date"

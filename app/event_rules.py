@@ -60,6 +60,10 @@ def recurrence_hint(text):
 
 def resolve_draft(parsed, context, calendars):
     """Returns validated instants or a concrete clarification, never a guessed date."""
+    if parsed["date_precision"] == "yearless" or (
+        parsed.get("partial_date") and not parsed.get("date")
+    ):
+        raise NeedsField("date", "full_date")
     if parsed["intent"] == "recurring":
         from app.recurring import resolve_series
 
