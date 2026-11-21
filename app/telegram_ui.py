@@ -150,6 +150,8 @@ class TelegramUI:
                 timezone=timezone_label(owner.timezone),
                 duration=owner.default_duration_minutes,
                 morning=owner.morning_time,
+                schedule=LABEL["yes" if self.settings.schedule_enabled else "no"],
+                sync=LABEL["yes" if self.settings.calendar_sync_enabled else "no"],
                 event_mode=TEXT["event_modes"][self.settings.event_write_mode],
                 recurring=LABEL[
                     "yes"
@@ -167,24 +169,20 @@ class TelegramUI:
                     else "no"
                 ],
             )
-            result += "\nрасписание: " + LABEL["yes" if self.settings.schedule_enabled else "no"]
-            result += (
-                "\nсинхронизация: " + LABEL["yes" if self.settings.calendar_sync_enabled else "no"]
-            )
-            result += "\npdf: нет\nссылки: нет"
             if self.settings.schedule_enabled:
                 saved = await session.get(ScheduleState, owner.id)
                 snapshot = self.vault.open_json(saved.payload_cipher) if saved else {}
                 delivery = snapshot.get("delivery")
-                result += "\nсводка: " + (
-                    "доставка не подтверждена"
+                key = (
+                    "uncertain"
                     if delivery in ("sending", "uncertain")
-                    else "данные неполные"
+                    else "partial"
                     if snapshot.get("unavailable")
-                    else "доставлена"
+                    else "delivered"
                     if delivery == "delivered"
-                    else "готовится"
+                    else "pending"
                 )
+                result += "\n" + TEXT["schedule_delivery"][key]
             if self.settings.google_consent_mode == "testing":
                 result += TEXT["status_testing"]
             elif self.settings.google_consent_mode != "production":
