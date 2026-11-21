@@ -260,7 +260,13 @@ async def test_menu_calendar_controls_and_description_survive_new_handler(db):
     await restarted.handle(incoming(uid=16, callback="status"))
     status = restarted.bot.edit_message_text.call_args.kwargs["text"]
     assert "google: подключён" in status
-    assert "пока выключена" in status
+    assert "утреннее расписание: 07:00, нет" in status
+    settings.schedule_enabled = settings.calendar_sync_enabled = True
+    await restarted.handle(incoming(uid=17, callback="status"))
+    status = restarted.bot.edit_message_text.call_args.kwargs["text"]
+    assert "утреннее расписание: 07:00, да" in status
+    assert "синхронизация: да" in status and "сводка готовится" in status
+    assert "сводки, уведомления и напоминания: выключены" not in status
 
 
 @respx.mock
