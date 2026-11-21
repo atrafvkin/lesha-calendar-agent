@@ -42,3 +42,6 @@
 
 
 - ранний рабочий выпуск части a: source38b3a4bf2ebf370fb2badfb56b4453661b295cd6, deployment66989af8-d4c7-4ca0-924e-717257492c65 success; ci253passed. owner, schedule, calendar_sync, image, voice, recurring включены. постоянное сообщение101 сохранено после повторного выпуска, last_success22.11.2026 02:41:33мск, poll5минут. следующий утренний запуск22.11.2026 07:00мск ещё не наступил. google/webhook/preferences подтверждены, активных заявок0, тестовые записи очищены. подробности docs/final-part-a-report.md. b уведомления, c pdf, d url и итоговая приёмка ещё продолжаются; не объявлять всю задачу завершённой.
+
+
+- часть b выпущена: source d1506ca7721d0a881cda54ffde9b5f2df74e6b4b, конечный deployment c1f3d3fc-ebaf-4c9e-a430-2ef5a4464c0d success, ci264passed. change_notifications_enabled=true; исходные notify=false всех календарей сохранены. живая проверка будущего теста через10дней: создание/перенос/отмена доставили102/103/104; все автоматически удалены, включая после повторного deploy. тест удалён по id+marker, настройки семи календарей совпали с baseline. подробности docs/final-part-b-report.md. owner/schedule/sync/voice/image/recurring включены. pdf/url ещё не реализованы и выключены. вся задача a–e продолжается.
