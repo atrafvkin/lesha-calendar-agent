@@ -5,7 +5,7 @@ import pytest
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.methods import DeleteMessage
 from aiogram.types import Update
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.db import EventJob, EventRequest, WriteOperation, now
 from app.event_cards import card, duration_label
@@ -229,8 +229,14 @@ async def test_failed_receipt_preserves_dialog_until_retry(db, proposal):
     original = h.bot.send_message.side_effect
     h.bot.send_message.side_effect = RuntimeError("synthetic transport failure")
     await h.flow.accept(message(1, "встреча"))
-    for _ in range(6):
+    for _ in range(20):
+        async with h.sessions.begin() as s:
+            await s.execute(
+                update(EventJob).where(EventJob.status == "pending").values(run_at=now())
+            )
         await h.worker.tick()
+        if h.bot.send_message.await_count:
+            break
     req = await request(h)
     assert req.status == "succeeded"
     assert not h.bot.delete_message.await_count
@@ -261,3 +267,28 @@ def test_very_long_series_still_has_receipt(proposal):
     )
     p["parsed"]["recurrence"] = {"weekdays": [0], "count": 2147483647, "until_date": None}
     assert "после 2147483647 встреч" in card(req, p)["text"]
+
+
+async def test_notice_arriving_during_cleanup_is_not_lost(db, proposal):
+    h = await dialog_setup(db, proposal)
+    await h.flow.accept(message(1, "встреча"))
+    inserted = False
+
+    async def late_notice(**kwargs):
+        nonlocal inserted
+        if inserted:
+            return True
+        inserted = True
+        async with h.sessions.begin() as s:
+            row = await s.scalar(select(EventRequest))
+            p = h.vault.open_json(row.payload_cipher)
+            remember(p, 3001, "notice", now().isoformat())
+            row.payload_cipher = h.vault.seal_json(p)
+            await enqueue(s, row, "cleanup")
+        return True
+
+    h.bot.delete_message.side_effect = late_notice
+    await drain(h)
+    assert {c.kwargs["message_id"] for c in h.bot.delete_message.call_args_list} == {1001, 3001}
+    p = h.vault.open_json((await request(h)).payload_cipher)
+    assert p["dialog"]["messages"]["3001"]["cleanup"] == "deleted"

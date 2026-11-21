@@ -262,8 +262,8 @@ async def test_cancel_during_model_does_not_hold_owner_lock_or_revive(db, propos
     await h.worker.tick()  # First card.
     task = asyncio.create_task(h.worker.tick())
     await asyncio.wait_for(started.wait(), 2)
-    req = await request(h)
-    await asyncio.wait_for(h.flow.accept(incoming(uid=2, callback=callback(req, "cancel"))), 1)
+    # Processing no longer sends a question with buttons; /cancel stays available.
+    await asyncio.wait_for(h.flow.accept(incoming(uid=2, text="/cancel")), 1)
     release.set()
     await task
     await drain(h)
