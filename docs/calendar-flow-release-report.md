@@ -58,9 +58,29 @@ flow_probe_b проверяет baseline/add/patch/cancel, конкретные 
 
 ## часть c
 
-реализована, полная проверка продолжается; ещё не выпущена. таймеры от ack, независимые
-ready, /requests, typed patch, явные правки и series scope, conditional patch/delete,
-восстановление move, unread created с действиями. production пока остаётся на b.
+выпущена на существующем сервисе, runtime
+`a4eb0e23b7b177f5abd5734f188d42e999073e13`, deployment
+`cec536da-783f-497d-8b31-e4273a378924` success.
+[ci45016214670](https://github.com/atrafvkin/lesha-calendar-agent/actions/runs/45016214670):
+366 passed, lint/format, повторные миграции и docker success. migration0007_pending применена.
+
+таймеры от ack, независимые ready, /requests, typed patch, явные правки и series scope,
+conditional patch/delete, восстановление move, unread created с действиями включены.
+час не сокращается при приближении старта; проверка времени повторяется после чтения занятости.
+потерянный ответ telegram не запускает таймер и не вызывает слепую повторную отправку.
+перенос/изменение не заменяется новым insert. чужая неизвестная запись показана как ожидание.
+
+автоматически проверены: границы0/60минут, фиксированный час от доставки, несколько заявок,
+возобновление диалога, выбор неоднозначной ссылки, отдельная отмена, рестарт и просроченный
+таймер, новые пересечения, сериализация записей, устаревшие кнопки и повтор update,
+правка только указанных полей, простой час без модели, явный save/cancel, etag-конфликт,
+неизвестные patch/delete/move и сохранение одного события, явная область серии.
+старые сценарии text/voice/image/album/pdf/url/recurring входят в общий набор.
+
+настоящая ограниченная google-проба на этом runtime: series_created, instance_changed_only,
+parent_changed, etag_conflict_protected, marker_reconciled, deleted_and_cleaned=true.
+единственная тестовая серия удалена по сохранённым id+marker. рабочие события не менялись.
+move_live_checked=false, telegram_dialog_test=false.
 
 техническая основа выбранной защиты последующих правок:
 [условные изменения google](https://developers.google.com/workspace/calendar/api/guides/version-resources),
@@ -71,3 +91,48 @@ ready, /requests, typed patch, явные правки и series scope, conditio
 живая b-проба на runtime5bee25e: created/changed/concrete_diff/own_echo_suppressed/
 subsequent_external_visible/cancelled/test_event_cleaned/calendar_preferences_unchanged=true.
 telegram_dialog_test=false: это настоящие google api, не подмена сообщения владельца.
+
+
+## итоговый production-аудит
+
+проверка22.11.2026 в14:20–14:21 по москве:
+
+- `/health` ok, `/ready` ready; runtime закреплён на a4eb0e2 в указанном существующем сервисе.
+- owner, pending_enabled=true; voice/image/recurring/pdf/url/schedule/calendar_sync/
+  change_notifications=true, url_probe=false. модель и существующие сервисы сохранены.
+- google connected, принудительное обновление токена прошло, scopes_correct/refresh_saved/
+  expiry_advanced/preferences_unchanged=true. webhook_correct=true, pending0, webhook_error=false.
+- default personal id3. mine3, olya1, household1, view2 включая тестовый; busy3, notify5.
+  roles_hash после выпуска совпадает с b: назначения, занятость и цели не изменены.
+  all_preferences_hash8618618028c5f3ef726c26bee4e283c82fb6e8bde6e16c828d9045ec33941b49.
+  legacy working_preferences_match=false ожидаем: старый baseline содержал notify=false;
+  пять notify намеренно включены новым заданием, остальные свойства проверены отдельным хешем.
+- расписание105, delivered; свежий успех14:19:41, unavailable[]. id пережил deploy.
+  schedule/calendar_sync jobs без ошибок и просрочки. baseline пяти календарей загружен,
+  paging=false; минутные incremental чтения подтверждены.
+- unread0, uncertain delivery0, unresolved mutations0. до нового выпуска существовала
+  заявка09:13utc с error=reauthorize, retryable=false и без WriteOperation. она сохранена,
+  выбранный диалог освобождён условной проверкой её статуса/времени/отсутствия операции.
+  это не удаление и не повторная запись; прежняя заявка остаётся в «моих заявках».
+- прежние операции test_cleaned24/succeeded1 сохранены. новых рабочих событий для приёмки
+  не создавалось. временных pdf/image/voice файлов0, тестовые пробы b/c очищены.
+
+## границы подтверждения
+
+- сквозной новый диалог владельца в живом telegram не выполнялся: запрещённые synthetic
+  updates и telegram web не использовались. проверены интеграционные диалоги с postgres,
+  отдельно настоящие model/google api и действующий webhook. владельцу не нужен новый
+  обязательный список ручных тестов; бот оставлен для обычного использования.
+- исходный скриншот ремонта не приложен. использована текстовая реконструкция, не визуальная
+  приёмка этого файла; обработка изображений проверена существующими регрессиями.
+- перенос между календарями и восстановление потерянного move проверены автоматически.
+  живой move рабочих календарей ради теста не выполнялся; настоящая проба ограничена
+  отдельным тестовым календарём. move+patch не являются единой внешней транзакцией.
+- следующий запуск07:00 назначен на23.11.2026 Europe/Moscow; этот будущий момент ещё не наблюдался.
+  утренний перенос/архивирование и рестарт проверены автоматическими сценариями, текущая
+  production-сводка и её сохранённый id подтверждены после deploy.
+- ограничения telegram48часов и разрыв между отправкой/сохранением ответа остаются:
+  бот хранит фактический результат удаления/сворачивания и не заявляет exactly-once.
+
+обязательных действий владельца нет. эксплуатационный runtime указан выше; последующий
+коммит отчёта меняет только документацию и не требует повторного deploy приложения.
