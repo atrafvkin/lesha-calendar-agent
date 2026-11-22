@@ -12,6 +12,8 @@ SCOPES = (
     "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
     "https://www.googleapis.com/auth/calendar.events",
 )
+TASK_SCOPES = (SCOPES[0], "https://www.googleapis.com/auth/tasks.readonly")
+TASK_WRITE_SCOPES = (SCOPES[0], "https://www.googleapis.com/auth/tasks")
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 CALENDAR_URL = "https://www.googleapis.com/calendar/v3/users/me/calendarList"
@@ -28,11 +30,11 @@ class GoogleService:
         self.settings = settings
         self.vault = vault
 
-    def oauth_client(self):
+    def oauth_client(self, scopes=SCOPES):
         return AsyncOAuth2Client(
             self.settings.google_client_id,
             self.settings.google_client_secret.get_secret_value(),
-            scope=" ".join(SCOPES),
+            scope=" ".join(scopes),
             redirect_uri=self.settings.redirect_uri,
             token_endpoint_auth_method="client_secret_post",
             code_challenge_method="S256",
@@ -49,17 +51,20 @@ class GoogleService:
             await session.flush()
         return conn
 
-    async def authorization_url(self, session):
+    async def authorization_url(self, session, *, tasks=False, write_tasks=False):
         if not self.settings.google_configured:
             raise GoogleProblem("not_configured")
         state = secrets.token_urlsafe(32)
+        if tasks:
+            state = ("tasks.write." if write_tasks else "tasks.") + state
         verifier = secrets.token_urlsafe(48)
-        # Only the most recently requested link remains valid.
+        # Only the newest link of the same purpose remains valid.
         previous = (
             await session.scalars(
                 select(OAuthState).where(
                     OAuthState.owner_id == self.settings.owner_telegram_id,
                     OAuthState.consumed_at.is_(None),
+                    OAuthState.purpose == ("tasks" if tasks else "calendar"),
                 )
             )
         ).all()
@@ -70,12 +75,17 @@ class GoogleService:
                 state_hash=state_digest(state),
                 owner_id=self.settings.owner_telegram_id,
                 verifier_cipher=self.vault.seal(verifier),
+                purpose="tasks" if tasks else "calendar",
                 expires_at=now() + timedelta(minutes=10),
             )
         )
         conn = await self.connection(session)
-        conn.status = "pending"
-        async with self.oauth_client() as client:
+        if not tasks:
+            conn.status = "pending"
+        elif not conn.account_calendar_id:
+            raise GoogleProblem("not_connected")
+        scopes = (TASK_WRITE_SCOPES if write_tasks else TASK_SCOPES) if tasks else SCOPES
+        async with self.oauth_client(scopes) as client:
             url, _ = client.create_authorization_url(
                 AUTH_URL,
                 state=state,

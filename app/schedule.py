@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.db import Calendar, EventJob, Owner, ScheduleState, lock_owner, now
+from app.google_tasks import schedule_tasks
 from app.schedule_view import SECTIONS, day_bounds, overlap_pairs, project_event, render_schedule
 
 JOB_ID = "schedule:owner"
@@ -199,7 +200,17 @@ class Schedule:
         day = local.date().isoformat()
         morning_due = local.hour >= 7 and state.get("morning_date") != day
         next_tick = next_schedule_tick(stamp, timezone, p.settings.calendar_sync_enabled)
-        events, unavailable = await self.read(timezone, local.date())
+
+        async def tasks_today():
+            try:
+                async with asyncio.timeout(15):
+                    return await schedule_tasks(p, local.date(), timezone)
+            except (TimeoutError, OSError):
+                return [], True
+
+        (events, unavailable), (titles, tasks_unavailable) = await asyncio.gather(
+            self.read(timezone, local.date()), tasks_today()
+        )
         analysis = state.get("analyses", {}).get(day)
         if morning_due and analysis is None:
             analysis = await self.analyze(job, day, events, unavailable)
@@ -213,7 +224,9 @@ class Schedule:
             return False
         # A commentary about old conflicts is removed when the source projection changes.
         note = (analysis or {}).get("note", "") if overlap_pairs(events) and not unavailable else ""
-        rendered = render_schedule(local.date(), timezone, events, unavailable, note)
+        rendered = render_schedule(
+            local.date(), timezone, events, unavailable, note, titles, tasks_unavailable
+        )
         from app import unread
 
         async with p.sessions() as session:
@@ -276,6 +289,7 @@ class Schedule:
                 delivery="delivered",
                 last_checked_at=stamp.isoformat(),
                 unavailable=unavailable,
+                tasks_unavailable=tasks_unavailable,
                 error=None,
             )
             if not unavailable:

@@ -37,7 +37,7 @@ def nav(back="menu"):
 
 
 def menu():
-    return [[button(LABEL[k], k)] for k in ("google", "calendars", "timezone", "status")]
+    return [[button(LABEL[k], k)] for k in ("google", "calendars", "tasks", "timezone", "status")]
 
 
 def view(text, rows=None):
@@ -190,6 +190,10 @@ class TelegramUI:
             if self.settings.pending_enabled:
                 rows.append([button("мои заявки", "p:list:0")])
             return view(TEXT["menu"], rows)
+        if data == "tasks" or (data and data.startswith("tasks:")):
+            from app.task_menu import render as render_tasks
+
+            return await render_tasks(session, self, data)
         if data == "google":
             try:
                 url = await self.google.authorization_url(session)
@@ -204,6 +208,7 @@ class TelegramUI:
                     select(OAuthState.state_hash)
                     .where(
                         OAuthState.owner_id == owner.id,
+                        OAuthState.purpose == "calendar",
                         OAuthState.consumed_at.is_(None),
                         OAuthState.expires_at > now(),
                     )

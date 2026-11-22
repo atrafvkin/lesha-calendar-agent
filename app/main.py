@@ -20,6 +20,7 @@ from app.event_pipeline import EventPipeline
 from app.event_queue import Worker, enqueue
 from app.google import GoogleProblem, GoogleService
 from app.google_events import GoogleEvents
+from app.google_tasks import save_access
 from app.images import clean_orphan_images
 from app.parser import EventParser
 from app.pdfs import clean_orphan_pdfs
@@ -227,18 +228,41 @@ def create_app(settings=None, bot_override=None):
         async with sessions.begin() as session:
             await lock_owner(session, settings.owner_telegram_id)
             conn = await google.connection(session)
+            tasks = state.startswith("tasks.")
             if request.query_params.get("error"):
+                if tasks:
+                    return oauth_page("task_oauth_failed", 400)
                 conn.status, conn.last_error = "reauthorize", "consent_denied"
                 return oauth_page("oauth_denied", 400)
             code = request.query_params.get("code", "")
             if not code or len(code) > 4096:
+                if tasks:
+                    return oauth_page("task_oauth_failed", 400)
                 conn.status, conn.last_error = "reauthorize", "missing_code"
                 return oauth_page("oauth_failed", 400)
             try:
                 token = await google.exchange_code(code, verifier)
                 calendars = await google.fetch_calendars(token["access_token"])
+                if tasks:
+                    await save_access(
+                        session,
+                        google,
+                        conn,
+                        token,
+                        calendars,
+                        write=state.startswith("tasks.write."),
+                    )
+                    await wake_schedule(session, settings)
+                    return oauth_page(
+                        "task_write_success"
+                        if state.startswith("tasks.write.")
+                        else "task_oauth_success"
+                    )
                 await google.save_tokens(session, token, calendars)
+                await wake_schedule(session, settings)
             except GoogleProblem as exc:
+                if tasks:
+                    return oauth_page("task_oauth_failed", 400)
                 conn.status, conn.last_error = "reauthorize", exc.kind
                 return oauth_page("oauth_failed", 400)
         return oauth_page("oauth_success")

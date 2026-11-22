@@ -94,6 +94,10 @@ class EventPipeline:
             return await self.mutations(job)
         if job.kind == "timer":
             return await self.pending(job)
+        if job.kind == "task_rollover":
+            from app.task_rollover import roll_night
+
+            return await roll_night(self, job)
         if job.kind == "calendar_sync":
             return await self.calendar_sync(job)
         if job.kind == "schedule":

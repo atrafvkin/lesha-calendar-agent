@@ -78,7 +78,9 @@ def overlap_pairs(events):
     return result
 
 
-def render_schedule(day, timezone, events, unavailable=(), note=""):
+def render_schedule(
+    day, timezone, events, unavailable=(), note="", tasks=None, tasks_unavailable=False
+):
     lines = [f"<b>сегодня, {date_label(day)}</b>"]
     left, right = day_bounds(day, timezone)
     for section, title in SECTIONS.items():
@@ -111,6 +113,13 @@ def render_schedule(day, timezone, events, unavailable=(), note=""):
         lines.extend(["", f"⚠ пересечения в моём расписании: {count}"])
     if note:
         lines.extend(["", escape(note)])
+    if tasks is not None:
+        lines.extend(["", "<b>задачи</b>"])
+        if tasks_unavailable:
+            lines.append("⚠ часть задач недоступна")
+        if not tasks and not tasks_unavailable:
+            lines.append("задач нет")
+        lines.extend("• " + escape(title) for title in tasks)
     result = "\n".join(lines)
     # Do not truncate through HTML or silently omit events.
     if len(result) > 4000:
@@ -124,4 +133,8 @@ def render_schedule(day, timezone, events, unavailable=(), note=""):
             result += f"\n\n<b>{title}</b>\nсобытий: {count}"
             if section in unavailable:
                 result += "; часть данных недоступна"
+        if tasks is not None:
+            result += f"\n\n<b>задачи</b>\nзадач: {len(tasks)}"
+            if tasks_unavailable:
+                result += " (список неполный)"
     return result

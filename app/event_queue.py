@@ -106,6 +106,7 @@ class Worker:
                             "image",
                             "schedule",
                             "calendar_sync",
+                            "task_rollover",
                             "document",
                         )
                     ),

@@ -49,6 +49,18 @@ class GoogleConnection(Base):
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class TaskAccess(Base):
+    __tablename__ = "task_access"
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owners.id"), primary_key=True)
+    account_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    refresh_cipher: Mapped[str] = mapped_column(Text)
+    access_cipher: Mapped[str] = mapped_column(Text)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    lists_cipher: Mapped[str] = mapped_column(Text)
+    write_granted: Mapped[bool] = mapped_column(Boolean, default=False)
+    rollover_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
 class Calendar(Base):
     __tablename__ = "calendars"
     __table_args__ = (UniqueConstraint("owner_id", "account_id", "google_id"),)
@@ -72,6 +84,7 @@ class OAuthState(Base):
     state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("owners.id"))
     verifier_cipher: Mapped[str] = mapped_column(Text)
+    purpose: Mapped[str] = mapped_column(String(12), server_default="calendar")
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
