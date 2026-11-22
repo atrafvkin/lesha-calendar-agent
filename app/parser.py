@@ -121,7 +121,7 @@ class ParserContext(BaseModel):
     received_at: AwareDatetime
     reference_at: AwareDatetime | None
     timezone_snapshot: str = Field(max_length=80)
-    source_kind: Literal["text", "forward", "voice", "image", "pdf"]
+    source_kind: Literal["text", "forward", "voice", "image", "pdf", "url"]
     origin_kind: Literal["direct", "forward"] | None = None
     default_duration_minutes: int = Field(ge=1, le=1440)
     calendars: list[ParserCalendar] = Field(max_length=50)

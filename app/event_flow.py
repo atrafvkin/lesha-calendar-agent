@@ -22,6 +22,7 @@ from app.event_rules import simple_answer, unsupported_source
 from app.image_dates import clear_visual_answer
 from app.pdfs import is_pdf
 from app.security import authorized
+from app.urls import message_urls
 from app.voice import MAX_VOICES, SIMPLE_FIELDS, VoiceProblem, source_metadata, voice_metadata
 
 TERMINAL = ("succeeded", "cancelled", "unsupported")
@@ -217,6 +218,10 @@ class EventFlow:
             ):
                 await notice(s, self.vault, update.update_id, owner.id, "unsupported_input")
                 return True
+            urls = message_urls(msg)
+            if urls:
+                await self.documents.accept(s, owner, update, active, urls=urls)
+                return True
             if active:
                 p = self.vault.open_json(active.payload_cipher)
                 answer = (
@@ -328,7 +333,10 @@ class EventFlow:
             selected = action.partition(".")[2]
             if not selected.isdigit() or int(selected) >= len(p["document"]["candidates"]):
                 return
-            if not self.settings.pdf_enabled or p["write_mode"] != self.settings.event_write_mode:
+            if (
+                not getattr(self.settings, p["source_kind"] + "_enabled")
+                or p["write_mode"] != self.settings.event_write_mode
+            ):
                 return
             req.revision += 1
             p["callback_id"] = cb.id

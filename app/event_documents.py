@@ -1,4 +1,4 @@
-"""PDF adapter: admission, bounded parse checkpoint and explicit event selection."""
+"""PDF/public-page adapter: admission, bounded parse checkpoint and explicit event selection."""
 
 import asyncio
 from uuid import uuid4
@@ -11,6 +11,7 @@ from app.google import GoogleProblem
 from app.image_dates import guard_visual
 from app.parser import ParseProblem
 from app.pdfs import PdfProblem, pdf_metadata, temporary_pdf
+from app.urls import UrlProblem, UrlService, validate_url
 from app.voice import source_metadata
 
 
@@ -18,10 +19,11 @@ class DocumentInbox:
     def __init__(self, flow):
         self.flow = flow
 
-    async def accept(self, session, owner, update, active):
+    async def accept(self, session, owner, update, active, urls=None):
         f, msg = self.flow, update.message
-        if not f.settings.pdf_enabled or f.settings.event_write_mode == "off":
-            await notice(session, f.vault, update.update_id, owner.id, "pdf_disabled")
+        kind = "url" if urls is not None else "pdf"
+        if not getattr(f.settings, kind + "_enabled") or f.settings.event_write_mode == "off":
+            await notice(session, f.vault, update.update_id, owner.id, kind + "_disabled")
             return
         if active:
             await notice(
@@ -29,18 +31,25 @@ class DocumentInbox:
             )
             return
         try:
-            document = pdf_metadata(msg)
-        except PdfProblem as exc:
+            if kind == "url":
+                if len(urls) != 1:
+                    raise UrlProblem("url_many")
+                document = dict(
+                    url=validate_url(urls[0]), calls=0, attempts=0, status="pending", results=[]
+                )
+            else:
+                document = pdf_metadata(msg)
+        except (PdfProblem, UrlProblem) as exc:
             await notice(session, f.vault, update.update_id, owner.id, exc.kind)
             return
         data = dict(
             **source_metadata(msg, now(), owner.timezone),
-            text=msg.caption or "",
+            text=(msg.text if kind == "url" else msg.caption) or "",
             default_duration_minutes=owner.default_duration_minutes,
             write_mode=f.settings.event_write_mode,
             document=document,
         )
-        data["source_kind"] = "pdf"
+        data["source_kind"] = kind
         remember_input(data, msg)
         req = EventRequest(
             id=uuid4().hex,
@@ -75,7 +84,7 @@ async def select_document(session, request, data, index, vault):
             revision=request.revision,
             payload_cipher=vault.seal_json(
                 {
-                    "source": "pdf",
+                    "source": data["source_kind"],
                     "parsed": data["parsed"],
                     "visual": data["visual_dates"],
                     **data["usage"],
@@ -86,23 +95,25 @@ async def select_document(session, request, data, index, vault):
 
 
 class DocumentPipeline:
-    def __init__(self, pipe, service):
+    def __init__(self, pipe, service, url_service=None):
         self.pipe, self.service = pipe, service
+        self.url_service = url_service or UrlService()
 
     async def parse(self, job, req, data):
         p, document = self.pipe, data["document"]
+        kind = data["source_kind"]
         if (
-            not p.settings.pdf_enabled
+            not getattr(p.settings, kind + "_enabled")
             or p.settings.event_write_mode != data["write_mode"]
             or data["write_mode"] == "off"
         ):
-            await p.transition(job, "error", error="pdf_disabled", retryable=False)
+            await p.transition(job, "error", error=kind + "_disabled", retryable=False)
             return False
         async with p.sessions() as s:
             if await s.get(WriteOperation, req.id):
                 return False
         if document["calls"] >= 2 or document["attempts"] >= 3:
-            await p.transition(job, "error", error="pdf_limit", retryable=False)
+            await p.transition(job, "error", error=kind + "_limit", retryable=False)
             return False
         try:
             async with asyncio.timeout(80):
@@ -127,8 +138,11 @@ class DocumentPipeline:
                 if not await p.mutate(job, downloading):
                     return False
                 with temporary_pdf() as path:
-                    info = await self.service.download(document, path)
-                    visual = info["needs_visual"] or document.get("needs_visual", False)
+                    service = self.url_service if kind == "url" else self.service
+                    info = await service.download(document, path)
+                    visual = kind == "pdf" and (
+                        info["needs_visual"] or document.get("needs_visual", False)
+                    )
                     context = {
                         key: data[key]
                         for key in (
@@ -180,7 +194,12 @@ class DocumentPipeline:
                         doc = payload["document"]
                         doc["results"].append(meta)
                         doc["mode"] = "visual" if visual else "text"
-                        if result["needs_visual"] and not visual and doc["calls"] < 2:
+                        if (
+                            kind == "pdf"
+                            and result["needs_visual"]
+                            and not visual
+                            and doc["calls"] < 2
+                        ):
                             doc["needs_visual"] = True
                             return
                         doc["status"] = "parsed"
@@ -189,7 +208,7 @@ class DocumentPipeline:
                         if result["too_many"] or result["needs_visual"] or not candidates:
                             row.status = "error"
                             payload.update(
-                                error="pdf_many" if result["too_many"] else "pdf_no_events",
+                                error=kind + ("_many" if result["too_many"] else "_no_events"),
                                 retryable=False,
                             )
                         elif len(candidates) > 1:
@@ -201,15 +220,24 @@ class DocumentPipeline:
                         await enqueue(s, row, "card")
 
                     await p.mutate(job, checkpoint)
-                    return result["needs_visual"] and not visual and document["calls"] < 1
-        except (PdfProblem, ParseProblem, GoogleProblem, TimeoutError) as exc:
+                    return (
+                        kind == "pdf"
+                        and result["needs_visual"]
+                        and not visual
+                        and document["calls"] < 1
+                    )
+        except (PdfProblem, UrlProblem, ParseProblem, GoogleProblem, TimeoutError) as exc:
             current, payload = await p.snapshot(job)
             if current is None:
                 return False
             doc = payload["document"]
-            code = getattr(exc, "kind", "pdf_timeout")
+            code = getattr(exc, "kind", kind + "_timeout")
             retryable = (
-                getattr(exc, "retryable", code in ("api_error", "temporary_error", "pdf_timeout"))
+                getattr(
+                    exc,
+                    "retryable",
+                    code in ("api_error", "temporary_error", "pdf_timeout", "url_timeout"),
+                )
                 and doc["calls"] < 2
                 and doc["attempts"] < 3
             )

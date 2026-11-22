@@ -120,6 +120,9 @@ def create_app(settings=None, bot_override=None):
         await engine.dispose()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    from app.url_probe import install as install_url_probe
+
+    install_url_probe(app, settings)
     app.state.sessions, app.state.google, app.state.ui = sessions, google, ui
     app.state.flow, app.state.worker = flow, worker
 
