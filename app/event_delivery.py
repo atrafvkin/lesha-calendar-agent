@@ -33,6 +33,11 @@ class Delivery:
             return False
         if req.status == "succeeded" and (not op or op.status not in ("succeeded", "test_cleaned")):
             return True
+        if data.get("callback_id"):
+            try:
+                await pipe.bot.answer_callback_query(data["callback_id"])
+            except TelegramBadRequest:
+                pass
         version, revision = req.card_version, req.revision
         view = "transcript_page" in data
         receipt = req.status in ("succeeded", "cancelled", "deleted") and not view

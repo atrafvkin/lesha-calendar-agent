@@ -198,3 +198,48 @@ async def test_unknown_mutation_blocks_another_owner_write(db, proposal):
         )
         await s.flush()
         assert await other_unknown_write(s, other)
+
+
+@pytest.mark.parametrize("action", ["edit_created", "delete_created"])
+async def test_series_requires_explicit_scope_before_mutation(db, proposal, action):
+    h, req = await setup_created(db, proposal)
+    identifier = h.vault.open_json(req.payload_cipher)["result"]["id"]
+    h.events.saved[identifier]["recurrence"] = ["RRULE:FREQ=WEEKLY;BYDAY=WE;COUNT=3"]
+    await click_new(h, req, action, 3)
+    req = await request(h)
+    assert req.status == ("edit_scope" if action == "edit_created" else "delete_scope")
+    assert not any(c[0] != "GET" for c in h.events.http_calls)
+    await click_new(h, req, "scope.all", 4)
+    req = await request(h)
+    assert req.status == ("awaiting" if action == "edit_created" else "deleted")
+
+
+async def test_serialized_writes_wait_for_owner_lock(db, proposal):
+    from sqlalchemy import update
+
+    from app.db import EventJob, now
+    from app.pending import write_lock
+
+    h = await setup_new(db, proposal)
+    await h.flow.accept(message(1, "заявка"))
+    await settle(h)
+    req = await request(h)
+    # Hold the same database lock as a competing writer, without waiting an hour.
+    async with h.sessions.begin() as session:
+        assert await write_lock(session, req.owner_id)
+        from app.event_cards import callback
+
+        await h.flow.accept(
+            message(2, "", callback=callback(req, "add_now"), message_id=req.card_message_id)
+        )
+        for _ in range(3):
+            await h.worker.tick()
+        assert h.events.insert_calls == 0
+    async with h.sessions.begin() as session:
+        await session.execute(
+            update(EventJob)
+            .where(EventJob.kind == "work", EventJob.status == "pending")
+            .values(run_at=now())
+        )
+    await settle(h)
+    assert h.events.insert_calls == 1

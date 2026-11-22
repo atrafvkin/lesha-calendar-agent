@@ -135,6 +135,13 @@ class VoicePipeline:
                             ),
                         )
                     )
+                elif data.get("edit_mode") == "created":
+                    data["patch_text"] = text
+                    data["patch_context"] = {
+                        k: item[k]
+                        for k in ("received_at", "reference_at", "origin_kind", "source_kind")
+                    }
+                    row.status, row.awaiting_field = "patching", None
                 elif row.parse_calls < 3:
                     data["clarification"] = text
                     data["clarification_field"] = item["field"]

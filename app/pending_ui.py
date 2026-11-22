@@ -21,7 +21,12 @@ async def ambiguous(flow, session, owner, update, text):
             .order_by(EventRequest.created_at.desc())
         )
     )
-    candidates = [r for r in candidates if flow.vault.open_json(r.payload_cipher).get("parsed")]
+    candidates = [
+        r
+        for r in candidates
+        if flow.vault.open_json(r.payload_cipher).get("parsed")
+        and flow.vault.open_json(r.payload_cipher).get("edit_mode") != "created"
+    ]
     if len(candidates) < 2:
         return False
     from app.db import now

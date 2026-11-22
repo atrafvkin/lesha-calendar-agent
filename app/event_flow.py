@@ -184,7 +184,7 @@ class EventFlow:
             pending_write = await s.get(WriteOperation, active.id) if active else None
             if (
                 active
-                and command != "/new"
+                and (command != "/new" or not self.settings.pending_enabled)
                 and (
                     active.status in ("writing", "uncertain", "mutating", "mutation_unknown")
                     or (
