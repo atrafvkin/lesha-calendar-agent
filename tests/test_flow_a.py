@@ -74,6 +74,10 @@ def test_yearless_visible_anchor_not_receipt_date(anchor, received, expected):
     assert guarded_date(
         expected, ev, [dict(caption="", reference_at=received)], "Europe/Moscow", None, received
     ) == (expected, True)
+    ev["precision"] = "yearless"
+    assert guarded_date(
+        None, ev, [dict(caption="", reference_at=received)], "Europe/Moscow", None, received
+    ) == (expected, True)
     ev["anchor_excerpt"] = ""
     assert guarded_date(
         expected, ev, [dict(caption="", reference_at=received)], "Europe/Moscow", None, received

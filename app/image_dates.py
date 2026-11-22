@@ -16,7 +16,7 @@ class DateEvidence(BaseModel):
     image_index: int | None
     precision: Literal["explicit", "relative", "yearless", "unknown"]
     excerpt: str = Field(max_length=160)
-    # Only a fully visible source date, never a date supplied by Telegram metadata.
+    # A visible source date (year optional), never a date supplied by Telegram metadata.
     visual_anchor: str | None
     anchor_excerpt: str = Field(max_length=160)
     relative_days: int | None
@@ -43,7 +43,8 @@ received_at or reference_at from Telegram. An unambiguously visible source
 anchor (full date or day/month without year) on the screenshot can anchor
 'today/tomorrow/day after tomorrow'.
 Return that anchor as YYYY-MM-DD if year visible, otherwise DD.MM; exact anchor_excerpt
-and relative_days=0/1/2. For missing year application uses the request year, not its day/month.
+and relative_days=0/1/2. Precision is relative for 'завтра' even if the ANCHOR lacks a year.
+For missing year application uses the request year, not its day/month.
 Without this visual anchor leave date null, precision unknown, preserve relative
 excerpt and request full date. Never assume screenshot was taken or chat happened today.
 For relative CAPTION only, use that part's reference_at in timezone_snapshot;
@@ -91,7 +92,13 @@ def guarded_date(value, ev, parts, timezone, previous, received_at=None):
     if ev["source"] not in ("caption", "pixels"):
         return None, False
     try:
-        if ev["precision"] == "yearless" and not full_year(excerpt) and received_at:
+        offset = relative_offset(excerpt)
+        if (
+            ev["precision"] == "yearless"
+            and offset is None
+            and not full_year(excerpt)
+            and received_at
+        ):
             from app.event_rules import apply_current_year, conversational_date_time
 
             partial = conversational_date_time({}, "date", excerpt)
@@ -103,8 +110,11 @@ def guarded_date(value, ev, parts, timezone, previous, received_at=None):
             return None, False
         if ev["precision"] == "explicit" and full_year(excerpt):
             return date.fromisoformat(value).isoformat(), True
-        offset = relative_offset(excerpt)
-        if ev["precision"] != "relative" or offset is None or offset != ev["relative_days"]:
+        if (
+            ev["precision"] not in ("relative", "yearless")
+            or offset is None
+            or offset != ev["relative_days"]
+        ):
             return None, False
         if ev["source"] == "pixels":
             if full_year(ev["anchor_excerpt"]):
