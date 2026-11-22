@@ -187,7 +187,7 @@ async def test_night_unknown_outcome_and_dates(db):
         pipe.clock = lambda: datetime(2026, 11, 22, 20, 54, tzinfo=UTC)
         assert await roll_night(pipe, job) == job.run_at and not listing.called
         pipe.clock = lambda: datetime(2026, 11, 23, 4, tzinfo=UTC)
-        with pytest.raises(httpx.ReadTimeout):
+        with pytest.raises(GoogleProblem, match="tasks_retry_read"):
             await roll_night(pipe, job)
         listing.respond(200, json={"items": [dict(ITEM, due="2026-11-23T00:00:00Z")]})
         assert await roll_night(pipe, job) is False and patch.call_count == 1

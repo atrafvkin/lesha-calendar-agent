@@ -236,6 +236,7 @@ async def test_menu_calendar_controls_and_description_survive_new_handler(db):
     assert {row[0].callback_data for row in markup.inline_keyboard} == {
         "google",
         "calendars",
+        "tasks",
         "timezone",
         "status",
     }

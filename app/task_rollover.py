@@ -80,7 +80,8 @@ async def roll_night(pipe, job):
                 if (list_id, task["id"]) in done:
                     continue
                 if not task.get("etag"):
-                    raise GoogleProblem("tasks_missing_etag")
+                    retry = True
+                    continue
                 # Hold the selection and lease while committing each conditional write/receipt.
                 async with pipe.sessions.begin() as s:
                     conn = await s.get(GoogleConnection, owner_id, with_for_update=True)
@@ -108,25 +109,28 @@ async def roll_night(pipe, job):
                         + "/tasks/"
                         + quote(task["id"], safe="")
                     )
-                    response = await client.patch(
-                        target,
-                        headers={"Authorization": "Bearer " + token, "If-Match": task["etag"]},
-                        json={"due": tomorrow.isoformat() + "T00:00:00.000Z"},
-                    )
-                    if response.status_code in (404, 410):
-                        continue
-                    if response.status_code == 412:
+                    try:
+                        response = await client.patch(
+                            target,
+                            headers={"Authorization": "Bearer " + token, "If-Match": task["etag"]},
+                            json={"due": tomorrow.isoformat() + "T00:00:00.000Z"},
+                        )
+                    except httpx.HTTPError:
                         retry = True
                         continue
+                    if response.status_code in (404, 410):
+                        continue
                     if response.status_code != 200:
-                        raise GoogleProblem("tasks_patch_failed")
+                        retry = True
+                        continue
                     content = response.json()
                     if (
                         content.get("id") != task["id"]
                         or (content.get("due") or "")[:10] != tomorrow.isoformat()
                         or content.get("status") != "needsAction"
                     ):
-                        raise GoogleProblem("tasks_patch_unconfirmed")
+                        retry = True
+                        continue
                     done.add((list_id, task["id"]))
                     cfg["done"] = sorted(done)
                     lease.payload_cipher = pipe.vault.seal_json(cfg)
