@@ -156,3 +156,15 @@ def escape_clipped(text, budget):
         parts.append(encoded)
         used += len(encoded)
     return "".join(parts)
+
+
+def event_title(title, link=None, budget=500):
+    from html import escape
+    from urllib.parse import urlsplit
+
+    label = escape_clipped(title, budget)
+    if isinstance(link, str) and len(link) < 600:
+        url = urlsplit(link)
+        if url.scheme == "https" and url.hostname in ("www.google.com", "calendar.google.com"):
+            label = f'<a href="{escape(link, quote=True)}">{label}</a>'
+    return f"<b>{label}</b>"

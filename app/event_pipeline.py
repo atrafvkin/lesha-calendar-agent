@@ -410,7 +410,11 @@ class EventPipeline:
         return await self.succeed(job, operation, result)
 
     async def succeed(self, job, operation, result):
+        from app.calendar_sync import projection
+
+        sync_projection = projection(result)
         result = confirmed_result(result, operation, job.request_id)
+        result["sync_projection"] = sync_projection
 
         async def saved(s, req, data):
             op = await s.get(WriteOperation, req.id)
@@ -419,6 +423,11 @@ class EventPipeline:
             data.pop("transcript_page", None)
             req.status, req.card_version = "succeeded", req.card_version + 1
             await enqueue(s, req, "card")
+            from app.calendar_sync import wake_sync
+            from app.schedule import wake_schedule
+
+            await wake_schedule(s, self.settings)
+            await wake_sync(s, self.settings)
 
         await self.mutate(job, saved)
         return False

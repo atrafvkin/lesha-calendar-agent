@@ -2,10 +2,9 @@
 
 from datetime import UTC, date, datetime, time, timedelta
 from html import escape
-from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from app.display import date_label
+from app.display import date_label, event_title
 
 SECTIONS = {"mine": "моё расписание", "olya": "расписание оли", "household": "домашний персонал"}
 
@@ -105,10 +104,7 @@ def render_schedule(day, timezone, events, unavailable=(), note=""):
                 period += " (со вчера)"
             if not item["all_day"] and end > right:
                 period += " (до завтра)"
-            title = escape(item["title"])
-            url = urlsplit(item["link"])
-            if url.scheme == "https" and url.hostname in ("www.google.com", "calendar.google.com"):
-                title = f'<a href="{escape(item["link"], quote=True)}">{title}</a>'
+            title = event_title(item["title"], item["link"])
             lines.append(f"{period} · {title}")
     count = len(overlap_pairs(events))
     if count:

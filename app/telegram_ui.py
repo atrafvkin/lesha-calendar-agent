@@ -3,8 +3,8 @@ import math
 from datetime import timedelta
 from pathlib import Path
 
-from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import InlineKeyboardMarkup, Update
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from aiogram.types import InlineKeyboardMarkup, LinkPreviewOptions, Update
 from sqlalchemy import select
 
 from app.calendar_sync import wake_sync
@@ -62,6 +62,18 @@ class TelegramUI:
                 cb = update.callback_query
                 response["chat_id"] = owner.id
                 response["edit_message_id"] = cb.message.message_id if cb else None
+                if cb and (cb.data or "").startswith("n:"):
+                    state = await session.get(ScheduleState, owner.id)
+                    schedule = self.vault.open_json(state.payload_cipher) if state else {}
+                    if cb.message.message_id == schedule.get("message_id"):
+                        response["edit_message_id"] = None
+                    elif (cb.data or "").startswith("n:show:"):
+                        from app.db import UnreadItem
+
+                        item = await session.get(UnreadItem, cb.data.split(":")[2])
+                        payload = self.vault.open_json(item.payload_cipher) if item else {}
+                        if str(cb.message.message_id) not in payload.get("messages", {}):
+                            response["edit_message_id"] = None
                 response["callback_id"] = cb.id if cb else None
                 saved = TelegramUpdate(
                     update_id=update.update_id,
@@ -73,35 +85,68 @@ class TelegramUI:
         await self.deliver(update.update_id)
 
     async def deliver(self, update_id):
-        # Lock the outbox row through the network call. A crash leaves it prepared.
+        # New-message send intent commits before the network call. Unknown sends stop.
         async with self.sessions.begin() as session:
             saved = await session.get(TelegramUpdate, update_id, with_for_update=True)
-            if saved.status == "completed":
+            if saved.status in ("completed", "uncertain"):
                 return
             response = self.vault.open_json(saved.response_cipher)
-            markup = InlineKeyboardMarkup.model_validate(response["reply_markup"])
-            if response["callback_id"]:
+            new_message = not response.get("edit_message_id") and not response.get("dismiss")
+            if new_message:
+                if saved.status == "sending":
+                    saved.status = "uncertain"
+                    return
+                saved.status = "sending"
+        if response["callback_id"]:
+            try:
+                await self.bot.answer_callback_query(response["callback_id"])
+            except TelegramBadRequest:
+                pass
+        markup = InlineKeyboardMarkup.model_validate(response["reply_markup"])
+        kwargs = dict(
+            chat_id=response["chat_id"],
+            text=response["text"],
+            reply_markup=markup,
+            parse_mode=response.get("parse_mode"),
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
+        )
+        message_id = response.get("edit_message_id")
+        try:
+            if response.get("dismiss"):
+                if message_id:
+                    try:
+                        await self.bot.delete_message(
+                            chat_id=response["chat_id"], message_id=message_id
+                        )
+                    except TelegramBadRequest as exc:
+                        if "not found" not in str(exc).lower():
+                            await self.bot.edit_message_text(
+                                chat_id=response["chat_id"],
+                                message_id=message_id,
+                                text="закрыто",
+                                reply_markup=InlineKeyboardMarkup(inline_keyboard=[]),
+                            )
+            elif message_id:
                 try:
-                    await self.bot.answer_callback_query(response["callback_id"])
-                except TelegramBadRequest:
-                    pass  # Callback acknowledgement expires; the action is still durable.
-            kwargs = {
-                "chat_id": response["chat_id"],
-                "text": response["text"],
-                "reply_markup": markup,
-            }
-            if response["edit_message_id"]:
-                try:
-                    await self.bot.edit_message_text(
-                        message_id=response["edit_message_id"], **kwargs
-                    )
+                    await self.bot.edit_message_text(message_id=message_id, **kwargs)
                 except TelegramBadRequest as exc:
                     if "message is not modified" not in str(exc).lower():
                         raise
-                saved.sent_message_id = response["edit_message_id"]
             else:
-                sent = await self.bot.send_message(**kwargs)
-                saved.sent_message_id = sent.message_id
+                message_id = (await self.bot.send_message(**kwargs)).message_id
+        except (TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter):
+            async with self.sessions.begin() as session:
+                saved = await session.get(TelegramUpdate, update_id, with_for_update=True)
+                if saved.status == "sending":
+                    saved.status = "prepared"
+            raise
+        async with self.sessions.begin() as session:
+            saved = await session.get(TelegramUpdate, update_id, with_for_update=True)
+            saved.sent_message_id = message_id
+            if response.get("unread_id") and message_id:
+                from app.unread import register_view
+
+                await register_view(session, response["unread_id"], message_id, self.vault)
             saved.status, saved.completed_at = "completed", now()
 
     async def calendar(self, session, owner, identifier):
@@ -124,6 +169,10 @@ class TelegramUI:
         if data:
             owner.edit_calendar_id = None
             owner.edit_expires_at = None
+        if data and data.startswith("n:"):
+            from app.unread import render
+
+            return await render(session, owner, data, self.vault, self.settings)
         if data == "menu":
             return view(TEXT["menu"], menu())
         if data == "google":

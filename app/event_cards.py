@@ -1,7 +1,7 @@
 from datetime import datetime
 from html import escape
 
-from app.display import date_label, duration_label, interval_label, known_details
+from app.display import date_label, duration_label, event_title, interval_label, known_details
 from app.event_rules import zone
 from app.telegram_ui import TEXT, button
 
@@ -194,22 +194,16 @@ def card(request, payload):
 
 def success_card(request, payload, rows):
     from html import escape
-    from urllib.parse import urlsplit
 
     t = TEXT["events"]["receipt"]
     d = payload["resolved"]
     tz = zone(d["timezone"])
     start, end = [datetime.fromisoformat(d[k]).astimezone(tz) for k in ("start", "end")]
-    title = escape(d["summary"].removeprefix("[тест] "))
-    link = payload.get("result", {}).get("htmlLink")
-    if (
-        isinstance(link, str)
-        and urlsplit(link).scheme == "https"
-        and urlsplit(link).hostname in ("www.google.com", "calendar.google.com")
-    ):
-        title = f'<a href="{escape(link, quote=True)}">{title}</a>'
+    title = event_title(
+        d["summary"].removeprefix("[тест] "), payload.get("result", {}).get("htmlLink")
+    )
     time_range = interval_label(start, end)
-    lines = [f"<b>{title}</b>", ""]
+    lines = [title, ""]
     recurring = d.get("recurrence")
     if recurring:
         parsed = payload["parsed"]["recurrence"]

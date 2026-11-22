@@ -173,3 +173,16 @@ class ScheduleState(Base):
     owner_id: Mapped[int] = mapped_column(ForeignKey("owners.id"), primary_key=True)
     payload_cipher: Mapped[str] = mapped_column(Text)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class UnreadItem(Base):
+    __tablename__ = "unread_items"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owners.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))
+    request_id: Mapped[str | None] = mapped_column(ForeignKey("event_requests.id"))
+    payload_cipher: Mapped[str] = mapped_column(Text)
+    delivery: Mapped[str] = mapped_column(String(20), default="prepared")
+    archived: Mapped[bool] = mapped_column(Boolean, default=False)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

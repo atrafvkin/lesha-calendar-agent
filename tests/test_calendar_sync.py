@@ -66,10 +66,14 @@ async def test_creation_move_cancel_own_and_external_change():
     ]
     state = {}
     await h.page(c, state, set())
-    changes = await h.page(c, state, {"own"})
+    changes = await h.page(
+        c, state, {"own": dict(value=projection(event("own")), operation="create-own")}
+    )
     assert len(changes) == 2
     assert changes[0]["before"]["start"] != changes[0]["after"]["start"]
-    changes = await h.page(c, state, {"own"})
+    changes = await h.page(
+        c, state, {"own": dict(value=projection(event("own")), operation="create-own")}
+    )
     assert len(changes) == 2
     assert changes[0]["after"] is None
     assert changes[1]["before"] and changes[1]["after"]
@@ -176,6 +180,16 @@ async def test_durable_notification_delivery_and_cleanup(db):
     assert "стало:" in p.bot.send_message.call_args.kwargs["text"]
     clock[0] += timedelta(seconds=120)
     await h(j)
+    p.bot.delete_message.assert_not_awaited()
+    from sqlalchemy import select
+
+    from app.db import UnreadItem
+
+    async with p.sessions.begin() as session:
+        item = await session.scalar(select(UnreadItem))
+        assert item.delivery == "sent" and item.read_at is None
+        item.read_at = now()
+    await h(j)
     p.bot.delete_message.assert_awaited_once_with(chat_id=1234, message_id=123, request_timeout=10)
     assert p.bot.send_message.await_count == 1
 
@@ -192,7 +206,13 @@ async def test_uncertain_send_not_duplicated_and_stale_lease(db):
     with pytest.raises(TimeoutError):
         await h(j)
     await h(j)
-    assert (await saved(p))["delivery"] == "uncertain"
+    from sqlalchemy import select
+
+    from app.db import UnreadItem
+
+    async with p.sessions() as session:
+        item = await session.scalar(select(UnreadItem))
+        assert item.delivery == "uncertain" and item.read_at is None
     assert p.bot.send_message.await_count == 1
     async with p.sessions.begin() as s:
         row = await s.get(EventJob, JOB_ID)
@@ -267,4 +287,4 @@ async def test_cleanup_continues_past_already_deleted_notifications(db):
     data["delivered"].append(dict(id=999, status="sent", expires=expiry))
     assert await h.save(j, data)
     await h(j)
-    p.bot.delete_message.assert_awaited_once_with(chat_id=1234, message_id=999, request_timeout=10)
+    p.bot.delete_message.assert_not_awaited()  # Legacy unread IDs no longer expire.

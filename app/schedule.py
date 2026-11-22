@@ -7,7 +7,7 @@ from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
-from aiogram.types import LinkPreviewOptions
+from aiogram.types import InlineKeyboardMarkup, LinkPreviewOptions
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
@@ -40,7 +40,7 @@ def next_schedule_tick(stamp, timezone, sync=True):
     if morning <= local:
         morning = datetime.combine(local.date() + timedelta(days=1), time(7), local.tzinfo)
     return min(
-        stamp + timedelta(seconds=300 if sync else 3600),
+        stamp + timedelta(seconds=60 if sync else 3600),
         midnight.astimezone(UTC),
         morning.astimezone(UTC),
     )
@@ -214,7 +214,13 @@ class Schedule:
         # A commentary about old conflicts is removed when the source projection changes.
         note = (analysis or {}).get("note", "") if overlap_pairs(events) and not unavailable else ""
         rendered = render_schedule(local.date(), timezone, events, unavailable, note)
-        digest = hashlib.sha256(rendered.encode()).hexdigest()
+        from app import unread
+
+        async with p.sessions() as session:
+            keyboard = await unread.schedule_markup(session, owner.id)
+        digest = hashlib.sha256(
+            (rendered + json.dumps(keyboard, sort_keys=True)).encode()
+        ).hexdigest()
         if state.get("delivery") in ("sending", "uncertain"):
             await self.mutate(
                 job, lambda d: d.update(delivery="uncertain", error="telegram_send_unknown")
@@ -226,6 +232,7 @@ class Schedule:
             chat_id=owner.id,
             text=rendered,
             parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup.model_validate(keyboard),
             link_preview_options=LinkPreviewOptions(is_disabled=True),
             request_timeout=10,
         )
@@ -278,6 +285,8 @@ class Schedule:
 
         if not await self.mutate(job, delivered):
             return False
+        await unread.archive(p, timezone, day, stamp)
+        await unread.cleanup(p)
         await self.retire(job)
         return next_tick
 

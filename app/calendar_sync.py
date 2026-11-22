@@ -1,4 +1,4 @@
-"""Durable incremental polling and short-lived change notifications, without watch channels."""
+"""Minute polling, durable unread changes and explicit acknowledgement."""
 
 import asyncio
 import copy
@@ -6,14 +6,26 @@ import hashlib
 import json
 from datetime import datetime, timedelta
 from html import escape
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
-from aiogram.types import LinkPreviewOptions
+from aiogram.types import InlineKeyboardMarkup, LinkPreviewOptions
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
-from app.db import Calendar, EventJob, GoogleConnection, Owner, WriteOperation, lock_owner, now
+from app import unread
+from app.db import (
+    Calendar,
+    EventJob,
+    GoogleConnection,
+    Owner,
+    UnreadItem,
+    WriteOperation,
+    lock_owner,
+    now,
+)
+from app.display import date_label, escape_clipped, event_title, interval_label
 
 JOB_ID = "calendar_sync:owner"
 
@@ -43,7 +55,8 @@ def projection(event):
         "start": event.get("start", {}),
         "end": event.get("end", {}),
         "location": str(event.get("location", ""))[:1000],
-        "description": hashlib.sha256(str(event.get("description", "")).encode()).hexdigest(),
+        "description": str(event.get("description", "")),
+        "htmlLink": event.get("htmlLink", ""),
         "details": hashlib.sha256(
             json.dumps([event.get("summary"), event.get("location")], ensure_ascii=False).encode()
         ).hexdigest(),
@@ -67,21 +80,14 @@ def slot(value, timezone):
     if not value:
         return ""
 
-    def part(obj):
-        if obj.get("date"):
-            return datetime.fromisoformat(obj["date"]).strftime("%d.%m.%Y")
-        try:
-            return (
-                datetime.fromisoformat(obj["dateTime"])
-                .astimezone(ZoneInfo(timezone))
-                .strftime("%d.%m %H:%M")
-            )
-        except (KeyError, ValueError):
-            return "время не указано"
-
-    if value["start"].get("date"):
-        return part(value["start"]) + " · весь день"
-    return part(value["start"]) + "–" + part(value["end"])
+    try:
+        if value["start"].get("date"):
+            return date_label(value["start"]["date"]) + " · весь день"
+        start = datetime.fromisoformat(value["start"]["dateTime"]).astimezone(ZoneInfo(timezone))
+        end = datetime.fromisoformat(value["end"]["dateTime"]).astimezone(ZoneInfo(timezone))
+        return date_label(start.date()) + ", " + interval_label(start, end)
+    except (KeyError, ValueError):
+        return "время не указано"
 
 
 def render_changes(changes, timezone):
@@ -92,14 +98,47 @@ def render_changes(changes, timezone):
         if before == after:
             continue
         value = after or before
-        action = "добавлено" if not before else "отменено" if not after else "изменено"
-        line = f"\n<b>{escape(change['calendar'][:100])}</b>\n{escape(value['title'])}: {action}"
+        action = (
+            "появился новый слот" if not before else "слот отменён" if not after else "слот изменён"
+        )
+        line = (
+            f"\n{action}\n{event_title(value['title'], value.get('htmlLink'), 300)}"
+            f"\nкалендарь: {escape_clipped(change['calendar'], 200)}"
+        )
         if before and after and (before["start"], before["end"]) != (after["start"], after["end"]):
             line += (
                 f"\nбыло: {escape(slot(before, timezone))}\nстало: {escape(slot(after, timezone))}"
             )
         else:
             line += "\n" + escape(slot(value, timezone))
+        if before and after:
+            for field, label in (
+                ("title", "название"),
+                ("location", "место"),
+                ("description", "описание"),
+                ("recurrence", "повтор"),
+                ("status", "состояние"),
+            ):
+                if before.get(field) != after.get(field):
+
+                    def display(value, field=field):
+                        if field == "recurrence":
+                            from app.sync_display import recurrence_label
+
+                            return recurrence_label(value)
+                        if field == "status":
+                            return {
+                                "confirmed": "подтверждено",
+                                "tentative": "предварительно",
+                                "cancelled": "отменено",
+                            }.get(value, "обновлено")
+                        return str(value or "не указано")
+
+                    old, new = display(before.get(field)), display(after.get(field))
+                    from app.sync_display import difference_excerpt
+
+                    old, new = difference_excerpt(old, new)
+                    line += f"\n{label}: {escape_clipped(old, 180)} → {escape_clipped(new, 180)}"
         if sum(map(len, lines)) + len(line) > 3500:
             break
         lines.append(line)
@@ -145,7 +184,7 @@ class CalendarSync:
         for event in body.get("items", []):
             stage[event["id"]] = {
                 "value": projection(event),
-                "own": event.get("id") in own,
+                "own": own.get(event.get("id")) if isinstance(own, dict) else None,
                 "parent": event.get("recurringEventId"),
                 "original": event.get("originalStartTime"),
             }
@@ -182,7 +221,15 @@ class CalendarSync:
                         }
                     except (KeyError, ValueError):
                         before = None
-            if state.get("token") and before != after and not (before is None and item["own"]):
+            echo = item["own"]
+            suppressed = bool(
+                echo
+                and echo["value"] == after
+                and state.setdefault("echo_seen", {}).get(key) != echo["operation"]
+            )
+            if suppressed:
+                state["echo_seen"][key] = echo["operation"]
+            if state.get("token") and before != after and not suppressed:
                 if before or after:
                     changes.append(
                         dict(before=before, after=after, calendar=cal.title, cal_id=cal.id)
@@ -206,17 +253,30 @@ class CalendarSync:
             owner = await s.get(Owner, p.settings.owner_telegram_id)
             conn = await s.get(GoogleConnection, owner.id)
             calendars = list(await s.scalars(select(Calendar).where(Calendar.owner_id == owner.id)))
-            own = set(await s.scalars(select(WriteOperation.event_id)))
+            operations = list(
+                await s.scalars(select(WriteOperation).where(WriteOperation.status == "succeeded"))
+            )
+            own = {}
+            for op in operations:
+                result = p.vault.open_json(op.result_cipher) if op.result_cipher else {}
+                if result.get("sync_projection"):
+                    own[op.event_id] = dict(
+                        value=result["sync_projection"], operation=op.request_id
+                    )
         enabled = p.settings.calendar_sync_enabled and p.settings.change_notifications_enabled
         chosen = {
             str(c.id): c
             for c in calendars
             if enabled
-            and c.notify_changes
+            and (c.notify_changes or c.section in ("mine", "olya", "household"))
+            and c.id != p.settings.test_calendar_id
             and c.available
             and conn
             and c.account_id == conn.account_calendar_id
         }
+        if data.get("schema") != 2:
+            # Old hashes cannot supply meaningful before-values: rebuild silently.
+            data.update(schema=2, calendars={}, pending={}, due=None)
         records = data.setdefault("calendars", {})
         for key in list(records):
             if key not in chosen:
@@ -227,33 +287,8 @@ class CalendarSync:
                 del pending[key]
         if not pending:
             data["due"] = None
-        # Delete only acknowledged notification IDs, even if notifications were disabled.
-        delivered = data.setdefault("delivered", [])
-        due_deletions = [
-            item
-            for item in delivered
-            if item["status"] == "sent" and datetime.fromisoformat(item["expires"]) <= stamp
-        ]
-        for item in due_deletions[:5]:
-            if not await self.save(job, data):
-                return stamp
-            try:
-                await p.bot.delete_message(
-                    chat_id=owner.id, message_id=item["id"], request_timeout=10
-                )
-                item["status"] = "deleted"
-            except TelegramBadRequest as exc:
-                item["status"] = "missing" if "not found" in str(exc).lower() else "not_deletable"
-            except TelegramForbiddenError:
-                item["status"] = "forbidden"
-            except Exception:
-                item["expires"] = (stamp + timedelta(seconds=30)).isoformat()
-        data["delivered"] = [
-            i
-            for i in delivered
-            if i["status"] == "sent"
-            or datetime.fromisoformat(i["expires"]) > stamp - timedelta(days=2)
-        ]
+        # Legacy notifications are no longer expired automatically.
+        await unread.cleanup(p)
         poll_due = (
             data.get("revision") != job.revision
             or datetime.fromisoformat(data.get("poll_at", stamp.isoformat())) <= stamp
@@ -266,7 +301,13 @@ class CalendarSync:
                     async with asyncio.timeout(10):
                         changes = await self.page(cal, working, own)
                     records[key] = working
-                    for change in changes:
+                    if changes:
+                        from app.schedule import wake_schedule
+
+                        async with p.sessions.begin() as session:
+                            await lock_owner(session, owner.id)
+                            await wake_schedule(session, p.settings)
+                    for change in changes if cal.notify_changes else []:
                         ident = identity(change["after"] or change["before"], change["cal_id"])
                         if ident in pending:
                             pending[ident]["after"] = change["after"]
@@ -279,54 +320,112 @@ class CalendarSync:
                     return stamp
             data["revision"] = job.revision
             data["poll_at"] = (
-                stamp
-                + timedelta(seconds=1 if any(r.get("page") for r in records.values()) else 300)
+                stamp + timedelta(seconds=1 if any(r.get("page") for r in records.values()) else 60)
             ).isoformat()
         if pending and not data.get("due"):
             data["due"] = (stamp + timedelta(seconds=30)).isoformat()
-        if data.get("delivery") == "sending":
-            # Telegram cannot look up a lost sendMessage result. Never resend blindly.
-            data["delivery"] = "uncertain"
-        if (
-            pending
-            and data.get("delivery") != "uncertain"
-            and datetime.fromisoformat(data["due"]) <= stamp
-        ):
-            rendered = render_changes(pending, owner.timezone)
-            if rendered:
-                data["delivery"] = "sending"
-                if not await self.save(job, data):
+        if pending and datetime.fromisoformat(data["due"]) <= stamp:
+            # Store all data and consume the batch in one transaction, before sendMessage.
+            async with p.sessions.begin() as session:
+                await lock_owner(session, owner.id)
+                lease = await session.get(EventJob, job.id, with_for_update=True)
+                if (
+                    lease.lease_token != job.lease_token
+                    or lease.revision != job.revision
+                    or lease.lease_until <= now()
+                ):
                     return stamp
-                try:
-                    sent = await p.bot.send_message(
-                        chat_id=owner.id,
-                        text=rendered,
-                        parse_mode="HTML",
-                        link_preview_options=LinkPreviewOptions(is_disabled=True),
-                        request_timeout=10,
+                groups = {}
+                for key, change in pending.items():
+                    if change["before"] == change["after"]:
+                        continue
+                    value = change["after"] or change["before"]
+                    group = str(change["cal_id"]) + ":" + str(value.get("uid") or key)
+                    groups.setdefault(group, {})[key] = change
+                for changes in groups.values():
+                    first = next(iter(changes.values()))
+                    session.add(
+                        UnreadItem(
+                            id=uuid4().hex,
+                            owner_id=owner.id,
+                            kind="changes",
+                            payload_cipher=p.vault.seal_json(
+                                dict(
+                                    changes=changes,
+                                    title=(first["after"] or first["before"])["title"],
+                                    messages={},
+                                )
+                            ),
+                            created_at=stamp,
+                        )
                     )
-                except (TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter):
-                    data["delivery"] = "retry"
-                    await self.save(job, data)
-                    raise
-                data["delivered"].append(
-                    dict(
-                        id=sent.message_id,
-                        status="sent",
-                        expires=(stamp + timedelta(seconds=120)).isoformat(),
-                    )
-                )
-            data.update(pending={}, due=None, delivery="delivered")
-            if not await self.save(job, data, acknowledge=True):
-                return stamp
+                data.update(pending={}, due=None, delivery="stored")
+                lease.payload_cipher = p.vault.seal_json(data)
+                from app.schedule import wake_schedule
+
+                await wake_schedule(session, p.settings)
+        await self.deliver_unread(job, owner)
         if not await self.save(job, data):
             return stamp
-        deadlines = [stamp + timedelta(seconds=300)]
+        deadlines = [stamp + timedelta(seconds=60)]
         if enabled:
             deadlines.append(datetime.fromisoformat(data.get("poll_at", stamp.isoformat())))
-        if data.get("due") and data.get("delivery") != "uncertain":
+        if data.get("due"):
             deadlines.append(datetime.fromisoformat(data["due"]))
-        deadlines.extend(
-            datetime.fromisoformat(i["expires"]) for i in data["delivered"] if i["status"] == "sent"
-        )
         return max(stamp + timedelta(seconds=1), min(deadlines))
+
+    async def deliver_unread(self, job, owner):
+        p = self.pipe
+        async with p.sessions() as s:
+            identifiers = list(
+                await s.scalars(
+                    select(UnreadItem.id)
+                    .where(
+                        UnreadItem.owner_id == owner.id,
+                        UnreadItem.read_at.is_(None),
+                        UnreadItem.archived.is_(False),
+                        UnreadItem.delivery.in_(("prepared", "sending")),
+                    )
+                    .order_by(UnreadItem.created_at)
+                    .limit(5)
+                )
+            )
+        for identifier in identifiers:
+            async with p.sessions.begin() as s:
+                await lock_owner(s, owner.id)
+                lease = await s.get(EventJob, job.id)
+                if lease.lease_token != job.lease_token or lease.lease_until <= now():
+                    return
+                row = await s.get(UnreadItem, identifier)
+                if row.delivery == "sending":
+                    row.delivery = "uncertain"
+                    continue
+                if row.read_at or row.archived:
+                    continue
+                payload = p.vault.open_json(row.payload_cipher)
+                row.delivery = "sending"
+            rendered = render_changes(payload["changes"], owner.timezone)
+            keyboard = unread.markup(identifier)
+            if len(payload["changes"]) > 1:
+                keyboard["inline_keyboard"].insert(
+                    0, [{"text": "подробности", "callback_data": f"n:show:{identifier}"}]
+                )
+            try:
+                sent = await p.bot.send_message(
+                    chat_id=owner.id,
+                    text=rendered,
+                    parse_mode="HTML",
+                    reply_markup=InlineKeyboardMarkup.model_validate(keyboard),
+                    link_preview_options=LinkPreviewOptions(is_disabled=True),
+                    request_timeout=10,
+                )
+            except (TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter):
+                async with p.sessions.begin() as s:
+                    row = await s.get(UnreadItem, identifier, with_for_update=True)
+                    row.delivery = "prepared"
+                raise
+            async with p.sessions.begin() as s:
+                await lock_owner(s, owner.id)
+                row = await s.get(UnreadItem, identifier)
+                row.delivery = "sent"
+                await unread.register_view(s, identifier, sent.message_id, p.vault)
