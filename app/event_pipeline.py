@@ -30,7 +30,7 @@ from app.voice import VoiceService
 
 class EventPipeline:
     def __init__(
-        self, settings, sessions, vault, bot, parser, events, voice=None, images=None, clock=now
+        self, settings, sessions, vault, bot, parser, events, voice=None, images=None, clock=None
     ):
         self.settings, self.sessions, self.vault = settings, sessions, vault
         self.bot, self.parser, self.events = bot, parser, events
@@ -38,8 +38,8 @@ class EventPipeline:
         self.schedule = Schedule(self)
         self.calendar_sync = CalendarSync(self)
         self.dialog = DialogDelivery(self)
-        self.clock = clock
-        self.pending = Pending(self, clock)
+        self.clock = clock or (lambda: now())
+        self.pending = Pending(self, self.clock)
         self.mutations = Mutations(self)
         self.voice = VoicePipeline(self, voice or VoiceService(settings, bot))
         self.images = ImagePipeline(self, images or ImageService(bot))
