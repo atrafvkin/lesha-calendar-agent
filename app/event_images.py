@@ -65,6 +65,7 @@ class ImagePipeline:
                         "title": c["title"][:120],
                         "purpose": c["purpose"][:300],
                         "description": c["description"][:150],
+                        "automatic": c.get("section") != "view",
                     }
                     for c in writable[:50]
                 ]

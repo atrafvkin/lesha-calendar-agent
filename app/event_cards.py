@@ -27,7 +27,7 @@ def transcript_pages(payload):
 def checked_period(draft):
     tz = zone(draft["timezone"])
     start, end = (
-        datetime.fromisoformat(draft[k]).astimezone(tz).strftime("%d.%m.%Y %H:%M")
+        date_label(datetime.fromisoformat(draft[k]).astimezone(tz).date())
         for k in ("checked_from", "checked_until")
     )
     template = "series_window" if draft["has_unchecked"] else "series_all_checked"
@@ -113,9 +113,9 @@ def card(request, payload):
             if c.get("occurrence"):
                 lines.append(
                     t["series_occurrence"].format(
-                        value=datetime.fromisoformat(c["occurrence"])
-                        .astimezone(tz)
-                        .strftime("%d.%m.%Y %H:%M")
+                        value=date_label(
+                            datetime.fromisoformat(c["occurrence"]).astimezone(tz).date()
+                        )
                     )
                 )
         template = "series_conflict" if payload["resolved"].get("recurrence") else "conflict"

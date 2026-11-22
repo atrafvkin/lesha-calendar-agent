@@ -90,7 +90,9 @@ explicit; otherwise leave null (application applies default duration). End_date 
 if explicit or clearly next day. timezone only when explicitly given, normalize to
 IANA or +/-HH:MM; ambiguous abbreviation -> null + timezone ambiguity. Never infer
 timezone from a city in location alone. 'мск' means Europe/Moscow.
-calendar_id must be one supplied writable calendar id. Select only if the source
+calendar_id must be one supplied writable calendar id. Calendars with automatic=false
+may be selected only when explicitly requested, never by semantics or default.
+Select only if the source
 explicitly names it or purpose/description makes the choice unambiguous. Generic
 'встреча' cannot choose between personal/work/family. Otherwise null and list
 plausible candidate ids. Do not invent purposes from duplicate names.
@@ -136,6 +138,7 @@ class ParserCalendar(BaseModel):
     title: str = Field(max_length=120)
     purpose: str = Field(max_length=300)
     description: str = Field(max_length=150)
+    automatic: bool = True
 
 
 class ParserContext(BaseModel):

@@ -102,7 +102,12 @@ class GoogleEvents:
                 if c["id"] == self.settings.test_calendar_id
                 and c["title"].strip().casefold() == TEST_TITLE
             ]
-        return [c for c in result if c["title"].strip().casefold() != TEST_TITLE]
+        return [
+            c
+            for c in result
+            if c["title"].strip().casefold() != TEST_TITLE
+            and c["id"] != self.settings.test_calendar_id
+        ]
 
     async def request(self, method, calendar_id, account, event_id=None, instances=False, **kwargs):
         url = EVENTS_URL + "/" + quote(calendar_id, safe="") + "/events"

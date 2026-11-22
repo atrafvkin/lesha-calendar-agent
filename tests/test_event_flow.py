@@ -163,7 +163,7 @@ async def test_missing_time_restart_simple_reply_timezone_snapshot_and_stale(db,
     old = await request(h)
     assert old.status == "awaiting" and old.awaiting_field == "time"
     last_card = h.bot.edit_message_text.call_args or h.bot.send_message.call_args
-    assert "2035-11-21" in last_card.kwargs["text"]
+    assert "21 ноября 2035 (среда)" in last_card.kwargs["text"]
     assert "60 мин." in last_card.kwargs["text"]
     assert "(utc+3)" in last_card.kwargs["text"]
     assert "Europe/Moscow" not in last_card.kwargs["text"]

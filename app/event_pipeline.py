@@ -163,6 +163,7 @@ class EventPipeline:
                 "title": c["title"][:120],
                 "purpose": c["purpose"][:300],
                 "description": c["description"][:150],
+                "automatic": c.get("section") != "view",
             }
             for c in writable[:50]
         ]
@@ -268,7 +269,11 @@ class EventPipeline:
             await ensure_default_calendar(session, owner)
             default_id = owner.default_calendar_id
         try:
-            choose_calendar(p["parsed"], p, writable, default_id)
+            calendar_problem = None
+            try:
+                choose_calendar(p["parsed"], p, writable, default_id)
+            except NeedsField as exc:
+                calendar_problem = exc
             unresolved = p.get("visual_dates", {}).get("unresolved_dates", [])
             if p["parsed"]["intent"] in ("single", "recurring"):
                 if "date" in unresolved:
@@ -278,6 +283,8 @@ class EventPipeline:
                 if "end_date" in unresolved:
                     raise NeedsField("end_date", "end_date")
             draft = resolve_draft(p["parsed"], p, writable)
+            if calendar_problem:
+                raise calendar_problem
         except NeedsField as exc:
             if operation:
                 raise GoogleProblem("write_uncertain") from None

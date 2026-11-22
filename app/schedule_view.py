@@ -5,8 +5,9 @@ from html import escape
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+from app.display import date_label
+
 SECTIONS = {"mine": "моё расписание", "olya": "расписание оли", "household": "домашний персонал"}
-MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
 
 
 def day_bounds(day, timezone):
@@ -79,7 +80,7 @@ def overlap_pairs(events):
 
 
 def render_schedule(day, timezone, events, unavailable=(), note=""):
-    lines = [f"<b>сегодня, {day.day} {MONTHS[day.month - 1]}</b>"]
+    lines = [f"<b>сегодня, {date_label(day)}</b>"]
     left, right = day_bounds(day, timezone)
     for section, title in SECTIONS.items():
         lines.extend(["", f"<b>{title}</b>"])
@@ -118,7 +119,7 @@ def render_schedule(day, timezone, events, unavailable=(), note=""):
     # Do not truncate through HTML or silently omit events.
     if len(result) > 4000:
         result = (
-            f"<b>сегодня, {day.day} {MONTHS[day.month - 1]}</b>\n"
+            f"<b>сегодня, {date_label(day)}</b>\n"
             "расписание не помещается в одно сообщение. "
             "открой календарь для полного списка."
         )
