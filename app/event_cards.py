@@ -135,6 +135,12 @@ def card(request, payload):
             body += t["recovering_conflict"]
         else:
             rows.append([button(t["change_time"], callback(request, "time"))])
+        question = (
+            "series_conflict_question"
+            if payload["resolved"].get("recurrence")
+            else "conflict_question"
+        )
+        body += "\n\n❓ " + t[question]
     elif status == "succeeded":
         if transcripts:
             rows.append([button(t["transcript_show"], callback(request, "transcript.0"))])
