@@ -141,3 +141,28 @@ def test_html_question_is_last_and_ordinary_zone_hidden(proposal):
     proposal["summary"] = "<" * 300
     assert len(card(req, data)["text"]) < 4096
     assert date_label("2035-11-22", datetime(2026, 11, 22)).startswith("22 ноября 2035")
+
+
+def test_resolved_relative_day_with_wrong_model_label(proposal):
+    from app.event_rules import normalize_relative_precision
+
+    p = dict(proposal, date="2026-11-22", date_precision="unknown")
+    context = dict(
+        source_kind="voice",
+        text="сон сегодня с девяти до десяти утра",
+        reference_at="2026-11-22T08:00:00+03:00",
+        timezone_snapshot="Europe/Moscow",
+    )
+    normalize_relative_precision(p, context)
+    assert p["date_precision"] == "relative"
+    for change in (
+        dict(source_kind="image"),
+        dict(reference_at=None),
+        dict(text="сегодня или завтра"),
+    ):
+        p["date_precision"] = "unknown"
+        normalize_relative_precision(p, dict(context, **change))
+        assert p["date_precision"] == "unknown"
+    p.update(date="2026-11-23", date_precision="unknown")
+    normalize_relative_precision(p, context)
+    assert p["date_precision"] == "unknown"

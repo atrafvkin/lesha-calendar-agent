@@ -58,6 +58,40 @@ def recurrence_hint(text):
     )
 
 
+def normalize_relative_precision(parsed, context):
+    """Repair a contradictory model label only when source and arithmetic prove the date."""
+    if parsed.get("date_precision") != "unknown" or not parsed.get("date"):
+        return
+    if context.get("source_kind") not in ("text", "voice", "forward"):
+        return
+    if any(
+        e["field"] == "date" and e["source"] == "conflict" for e in parsed.get("field_evidence", [])
+    ):
+        return
+    reference = context.get("parsed_reference_at", context.get("reference_at"))
+    source = context.get("parsed_source_text", context.get("text", "")).casefold()
+    words = [
+        (word, delta)
+        for word, delta in (("послезавтра", 2), ("завтра", 1), ("сегодня", 0))
+        if re.search(r"\b" + word + r"\b", source)
+    ]
+    if not reference or len(words) != 1:
+        return
+    try:
+        name = (
+            parsed.get("timezone")
+            if parsed.get("timezone_explicit")
+            else context["timezone_snapshot"]
+        )
+        expected = datetime.fromisoformat(reference).astimezone(
+            zone(name or "")
+        ).date() + timedelta(days=words[0][1])
+    except (ValueError, KeyError, ZoneInfoNotFoundError):
+        return
+    if parsed["date"] == expected.isoformat():
+        parsed["date_precision"] = "relative"
+
+
 def apply_current_year(parsed, context):
     """Default only a known month/day, anchored to this request, never wall-clock now."""
     if parsed.get("date_precision") != "yearless":
@@ -131,6 +165,7 @@ def resolve_draft(parsed, context, calendars):
             return resolve_series(parsed, context, calendars)
         except OverflowError:
             raise NeedsField("date", "invalid_date") from None
+    normalize_relative_precision(parsed, context)
     if parsed["intent"] != "single":
         raise NeedsField("unsupported", parsed["intent"])
     if not parsed["summary"].strip():

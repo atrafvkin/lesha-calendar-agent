@@ -67,6 +67,8 @@ yearless means the source omitted the year: date=null, partial_date=DD.MM when k
 Return the known month/day in partial_date; application supplies the request calendar year.
 Never invent a missing day/month. Preserve a known exact start_time even when date is incomplete.
 For an unrecognizable clarification return unsupported; do not invent a correction.
+date_precision=relative MUST accompany a date resolved from today/tomorrow/yesterday
+and reference_at. unknown is only for genuinely missing/unresolvable date, not a resolved day.
 relative dates resolve from reference_at in the supplied timezone. For forwards
 reference_at is the original message date, not the delivery date. A missing original
 date makes relative dates ambiguous: leave date null and add forward_date ambiguity.
