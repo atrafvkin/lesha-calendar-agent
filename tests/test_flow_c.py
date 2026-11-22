@@ -290,3 +290,19 @@ async def test_overdue_timer_after_start_asks_instead_of_creating(db, proposal):
     assert row.status == "awaiting" and row.awaiting_field == "date"
     assert h.vault.open_json(row.payload_cipher)["parsed"]["summary"] == proposal["summary"]
     assert h.events.insert_calls == 0
+
+
+async def test_start_passed_during_availability_read_never_inserts(db, proposal):
+    from tests.test_dialog import message
+    from tests.test_event_flow import request
+
+    h = await setup_new(db, proposal)
+
+    async def slow_conflicts(calendars, start, *args, **kwargs):
+        h.pipeline.clock = lambda: datetime.fromisoformat(start) + timedelta(seconds=1)
+        return []
+
+    h.events.conflicts = slow_conflicts
+    await h.flow.accept(message(1, "встреча"))
+    await settle(h)
+    assert (await request(h)).status == "awaiting" and h.events.insert_calls == 0

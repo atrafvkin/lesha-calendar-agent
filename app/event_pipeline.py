@@ -454,6 +454,10 @@ class EventPipeline:
                 conflict_page=0,
             )
             return False
+        # Availability can take seconds; do not insert an event that began during that read.
+        if not operation and datetime.fromisoformat(draft["start"]) <= self.clock():
+            await self.transition(job, "awaiting", awaiting_field="date", reason="past")
+            return False
         if not operation and await self.pending.hold(job, req, p, draft, selected):
             return False
         event_id = operation_row.event_id if operation_row else uuid4().hex
