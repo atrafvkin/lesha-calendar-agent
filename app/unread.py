@@ -188,3 +188,16 @@ async def register_view(session, identifier, message_id, vault):
         payload = vault.open_json(row.payload_cipher)
         payload.setdefault("messages", {})[str(message_id)] = "visible"
         row.payload_cipher = vault.seal_json(payload)
+
+        if row.kind == "created":
+            req = await session.get(EventRequest, row.request_id)
+            if req and req.status == "succeeded":
+                from app.event_dialog import remember
+                from app.event_queue import enqueue
+
+                data = vault.open_json(req.payload_cipher)
+                remember(data, message_id, "final", now().isoformat())
+                data.setdefault("dialog", {})["final_message_id"] = message_id
+                data["action_receipt"] = True
+                req.payload_cipher = vault.seal_json(data)
+                await enqueue(session, req, "cleanup")

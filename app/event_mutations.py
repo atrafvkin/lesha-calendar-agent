@@ -70,6 +70,7 @@ async def callback(flow, session, owner, update, req, data, action):
         and req.status
         in (
             "awaiting",
+            "conflict",
             "edit_proposal",
             "edit_conflict",
             "edit_scope",
