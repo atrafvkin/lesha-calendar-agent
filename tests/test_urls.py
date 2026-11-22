@@ -206,3 +206,55 @@ async def test_url_private_and_disabled_never_download(db, proposal, monkeypatch
     await drain(h)
     h.pipeline.documents.url_service.download.assert_not_awaited()
     parser.assert_not_awaited()
+
+
+async def test_synthetic_pages_disabled_by_default_and_fixed_content(settings):
+    import httpx
+
+    from app.main import create_app
+
+    app = create_app(settings)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://test"
+    ) as c:
+        assert (await c.get("/synthetic-url-probe/single")).status_code == 404
+        settings.url_probe_enabled = True
+        response = await c.get("/synthetic-url-probe/single")
+        assert response.status_code == 200 and "2035-11-28T06:10" in response.text
+        assert (await c.get("/synthetic-url-probe/unknown")).status_code == 404
+        assert (
+            (await c.get("/synthetic-url-probe/redirect")).headers["location"].endswith("/single")
+        )
+
+
+@pytest.mark.parametrize("scenario", ["yearless", "relative", "zone"])
+async def test_url_page_date_provenance(db, proposal, monkeypatch, scenario):
+    from app.db import now
+    from tests.test_images import evidence
+
+    h, parser = await url_setup(db, proposal, monkeypatch)
+    value = parser.return_value[0]["events"][0]
+    if scenario == "yearless":
+        value.update(date=None, partial_date="28.11", date_precision="yearless")
+        value["date_evidence"] = evidence(
+            source="pixels", image_index=0, precision="yearless", excerpt="28 ноября"
+        )
+        h.pipeline.documents.url_service.download.return_value["text"] = "28 ноября"
+    elif scenario == "relative":
+        value.update(date=None, date_precision="relative")
+        value["date_evidence"] = evidence(
+            source="pixels", image_index=0, precision="relative", excerpt="завтра"
+        )
+        h.pipeline.documents.url_service.download.return_value["text"] = "завтра"
+    else:
+        value.update(timezone="+05:00", timezone_explicit=True)
+    await h.flow.accept(incoming(text="https://example.com/event"))
+    await drain(h)
+    req = await request(h)
+    data = h.vault.open_json(req.payload_cipher)
+    if scenario == "relative":
+        assert req.status == "awaiting" and h.events.insert_calls == 0
+    elif scenario == "yearless":
+        assert data["parsed"]["date"] == f"{now().year}-11-28"
+    else:
+        assert req.status == "succeeded" and data["resolved"]["start"].endswith("+05:00")
