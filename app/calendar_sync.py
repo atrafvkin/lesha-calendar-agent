@@ -17,6 +17,7 @@ from sqlalchemy.dialects.postgresql import insert
 from app import unread
 from app.db import (
     Calendar,
+    CalendarMutation,
     EventJob,
     GoogleConnection,
     Owner,
@@ -184,7 +185,9 @@ class CalendarSync:
         for event in body.get("items", []):
             stage[event["id"]] = {
                 "value": projection(event),
-                "own": own.get(event.get("id")) if isinstance(own, dict) else None,
+                "own": own.get((cal.google_id, event.get("id")), own.get(event.get("id")))
+                if isinstance(own, dict)
+                else None,
                 "parent": event.get("recurringEventId"),
                 "original": event.get("originalStartTime"),
             }
@@ -262,6 +265,17 @@ class CalendarSync:
                 if result.get("sync_projection"):
                     own[op.event_id] = dict(
                         value=result["sync_projection"], operation=op.request_id
+                    )
+            mutations = await s.scalars(
+                select(CalendarMutation)
+                .where(CalendarMutation.status == "done")
+                .order_by(CalendarMutation.created_at)
+            )
+            for mutation in mutations:
+                payload = p.vault.open_json(mutation.payload_cipher)
+                for echo in payload.get("echoes", []):
+                    own[(echo["calendar"], echo["id"])] = dict(
+                        value=echo["value"], operation=mutation.id
                     )
         enabled = p.settings.calendar_sync_enabled and p.settings.change_notifications_enabled
         chosen = {
@@ -384,6 +398,7 @@ class CalendarSync:
                         UnreadItem.owner_id == owner.id,
                         UnreadItem.read_at.is_(None),
                         UnreadItem.archived.is_(False),
+                        UnreadItem.kind == "changes",
                         UnreadItem.delivery.in_(("prepared", "sending")),
                     )
                     .order_by(UnreadItem.created_at)

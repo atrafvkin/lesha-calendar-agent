@@ -1,6 +1,6 @@
 """Durable worker stages. Every external result is fenced by request revision and lease."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 from aiogram.exceptions import TelegramBadRequest
@@ -12,6 +12,7 @@ from app.event_dialog import DialogDelivery, remember
 from app.event_documents import DocumentPipeline
 from app.event_flow import TERMINAL
 from app.event_images import ImagePipeline
+from app.event_mutations import Mutations
 from app.event_queue import enqueue
 from app.event_rules import NeedsField, apply_current_year, recurrence_hint, resolve_draft
 from app.event_voice import VoicePipeline
@@ -21,6 +22,7 @@ from app.image_dates import guard_text_clarification
 from app.images import ImageService
 from app.parser import ParseProblem
 from app.pdfs import PdfService
+from app.pending import Pending, other_unknown_write, write_lock
 from app.schedule import Schedule
 from app.telegram_ui import TEXT
 from app.voice import VoiceService
@@ -34,6 +36,8 @@ class EventPipeline:
         self.schedule = Schedule(self)
         self.calendar_sync = CalendarSync(self)
         self.dialog = DialogDelivery(self)
+        self.pending = Pending(self)
+        self.mutations = Mutations(self)
         self.voice = VoicePipeline(self, voice or VoiceService(settings, bot))
         self.images = ImagePipeline(self, images or ImageService(bot))
 
@@ -83,6 +87,10 @@ class EventPipeline:
             return req, self.vault.open_json(req.payload_cipher)
 
     async def __call__(self, job):
+        if job.kind == "mutation":
+            return await self.mutations(job)
+        if job.kind == "timer":
+            return await self.pending(job)
         if job.kind == "calendar_sync":
             return await self.calendar_sync(job)
         if job.kind == "schedule":
@@ -101,9 +109,18 @@ class EventPipeline:
                 except TelegramBadRequest:
                     pass
             else:
-                sent = await self.bot.send_message(
-                    chat_id=p["owner_id"], text=TEXT["events"][p["template"]]
+                from aiogram.types import InlineKeyboardMarkup
+
+                custom = p.get("custom")
+                options = (
+                    dict(
+                        text=custom["text"],
+                        reply_markup=InlineKeyboardMarkup.model_validate(custom["reply_markup"]),
+                    )
+                    if custom
+                    else dict(text=TEXT["events"][p["template"]])
                 )
+                sent = await self.bot.send_message(chat_id=p["owner_id"], **options)
                 if job.request_id:
 
                     async def saved_notice(s, row, data):
@@ -135,6 +152,10 @@ class EventPipeline:
         if req.status == "voice_ready":
             return await self.voice.apply(job, req, p)
         try:
+            if req.status == "edit_checking":
+                return await self.mutations(job)
+            if req.status == "patching":
+                return await self.parse_patch(job, req, p)
             if req.status == "parsing":
                 return await self.parse(job, req, p)
             if req.status in ("checking", "writing", "uncertain"):
@@ -144,6 +165,9 @@ class EventPipeline:
             async with self.sessions() as s:
                 operation = await s.get(WriteOperation, req.id)
             code = getattr(exc, "kind", "check_failed")
+            if p.get("edit_mode") == "created":
+                await self.transition(job, "mutation_error", mutation_error=code)
+                return False
             if operation and operation.status != "rejected":
                 await self.transition(job, "uncertain", error=code, retryable=False)
                 return job.attempts < 5
@@ -246,7 +270,61 @@ class EventPipeline:
         await self.mutate(job, save)
         return True  # The parse result is durable before validation or Google writes.
 
+    async def parse_patch(self, job, req, p):
+        from app.event_patch import changed_date_context, propose
+
+        if p.get("patch_calls", 0) >= 2:
+            await self.transition(job, "awaiting", awaiting_field="edit", reason="edit")
+            return False
+        account, calendars = await self.events.fresh_calendars(p.get("account"))
+        writable = self.events.writable(calendars)
+        choices = [{k: c[k] for k in ("id", "title", "purpose", "description")} for c in writable]
+
+        async def counted(session, row, data):
+            data["patch_calls"] = data.get("patch_calls", 0) + 1
+
+        if not await self.mutate(job, counted):
+            return False
+        context = dict(p["patch_context"], timezone_snapshot=p["timezone_snapshot"])
+        parsed, fields, usage = await propose(
+            self.parser, p["parsed"], p["patch_text"], context, choices
+        )
+
+        async def save(session, row, data):
+            if not fields:
+                row.status, row.awaiting_field = "awaiting", "edit"
+                data["reason"] = "edit"
+            else:
+                data.update(parsed=parsed, patch_fields=fields, patch_usage=usage, account=account)
+                changed_date_context(data, fields, data["patch_text"], context)
+                row.status = "edit_checking" if data.get("edit_mode") == "created" else "checking"
+                row.awaiting_field = None
+                session.add(
+                    DraftRevision(
+                        request_id=row.id,
+                        revision=row.revision,
+                        payload_cipher=self.vault.seal_json(
+                            dict(parsed=parsed, source="patch", usage=usage)
+                        ),
+                    )
+                )
+            row.card_version += 1
+            await enqueue(session, row, "card")
+
+        await self.mutate(job, save)
+        return bool(fields)
+
     async def check_write(self, job, req, p):
+        if not self.settings.pending_enabled:
+            return await self.checked_write(job, req, p)
+        async with self.sessions.begin() as session:
+            if not await write_lock(session, req.owner_id):
+                return now() + timedelta(seconds=2)
+            if await other_unknown_write(session, req):
+                return now() + timedelta(seconds=10)
+            return await self.checked_write(job, req, p)
+
+    async def checked_write(self, job, req, p):
         async with self.sessions() as s:
             operation_row = await s.get(WriteOperation, req.id)
         operation = self.vault.open_json(operation_row.payload_cipher) if operation_row else None
@@ -307,6 +385,8 @@ class EventPipeline:
 
         # Pin the first occurrence before any external availability read/retry.
         async def checkpoint(s, row, data):
+            if self.settings.pending_enabled:
+                data["flow_version"] = 2
             data.update(
                 series_anchor=p.get("series_anchor"),
                 resolved=draft,
@@ -343,6 +423,8 @@ class EventPipeline:
                 write_started=bool(operation),
                 conflict_page=0,
             )
+            return False
+        if not operation and await self.pending.hold(job, req, p, draft, selected):
             return False
         event_id = operation_row.event_id if operation_row else uuid4().hex
         if not operation:
@@ -422,6 +504,10 @@ class EventPipeline:
             data["result"] = result
             data.pop("transcript_page", None)
             req.status, req.card_version = "succeeded", req.card_version + 1
+            if self.settings.pending_enabled:
+                from app.pending import release_dialog
+
+                await release_dialog(s, req)
             await enqueue(s, req, "card")
             from app.calendar_sync import wake_sync
             from app.schedule import wake_schedule

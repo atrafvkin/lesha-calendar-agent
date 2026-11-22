@@ -6,7 +6,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import InlineKeyboardMarkup
 from sqlalchemy import func, select
 
-from app.db import UnreadItem, lock_owner, now
+from app.db import EventRequest, UnreadItem, lock_owner, now
 
 
 def markup(identifier):
@@ -47,6 +47,14 @@ async def render(session, owner, data, vault, settings):
         row = await session.get(UnreadItem, key)
         if row and row.owner_id == owner.id and not row.read_at:
             payload = vault.open_json(row.payload_cipher)
+            if row.kind == "created":
+                from app.event_cards import card
+
+                req = await session.get(EventRequest, row.request_id)
+                if req:
+                    result = card(req, vault.open_json(req.payload_cipher))
+                    result["unread_id"] = row.id
+                    return result
             if row.kind == "changes":
                 changes = list(payload["changes"].items())
                 page = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0

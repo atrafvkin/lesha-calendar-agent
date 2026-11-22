@@ -13,6 +13,10 @@ from app.event_queue import enqueue
 from app.schedule import wake_schedule
 
 PROCESSING = {
+    "patching",
+    "edit_loading",
+    "edit_checking",
+    "mutating",
     "parsing",
     "transcribing",
     "voice_ready",
@@ -86,6 +90,10 @@ class DialogDelivery:
 
     async def deliver(self, job):
         pipe = self.pipe
+        if pipe.settings.pending_enabled:
+            from app.event_delivery import Delivery
+
+            return await Delivery(pipe).deliver(job)
         async with pipe.sessions() as s:
             req = await s.get(EventRequest, job.request_id)
             if not req or req.delivered_version >= req.card_version:
@@ -98,7 +106,7 @@ class DialogDelivery:
                 await pipe.bot.answer_callback_query(p["callback_id"])
             except TelegramBadRequest:
                 pass
-        final = req.status in ("succeeded", "cancelled")
+        final = req.status in ("succeeded", "cancelled", "deleted")
         if req.status == "succeeded" and (not op or op.status not in ("succeeded", "test_cleaned")):
             return True
         rendered = card(req, p)
@@ -136,7 +144,7 @@ class DialogDelivery:
             if receipt and final_id and suppress:
                 row.card_message_id = final_id
             if (
-                row.status in ("succeeded", "cancelled")
+                row.status in ("succeeded", "cancelled", "deleted")
                 and current.get("final_message_id")
                 and not view
             ):
@@ -150,7 +158,7 @@ class DialogDelivery:
         pipe = self.pipe
         async with pipe.sessions() as s:
             req = await s.get(EventRequest, job.request_id)
-            if not req or req.status not in ("succeeded", "cancelled"):
+            if not req or req.status not in ("succeeded", "cancelled", "deleted"):
                 return False
             p = pipe.vault.open_json(req.payload_cipher)
             final_id = p.get("dialog", {}).get("final_message_id")
@@ -161,7 +169,7 @@ class DialogDelivery:
             ):
                 return False
         remove_final, retry_final = False, False
-        if pipe.settings.schedule_enabled:
+        if pipe.settings.schedule_enabled and not p.get("action_receipt"):
             async with pipe.sessions() as s:
                 state = await s.get(ScheduleState, req.owner_id)
                 snapshot = pipe.vault.open_json(state.payload_cipher) if state else {}

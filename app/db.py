@@ -30,6 +30,7 @@ class Owner(Base):
     default_duration_minutes: Mapped[int] = mapped_column(Integer, default=60)
     morning_time: Mapped[str] = mapped_column(String(5), default="07:00")
     conflict_policy: Mapped[str] = mapped_column(String(40), default="ask_before_create")
+    active_request_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     default_calendar_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     edit_calendar_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     edit_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -186,3 +187,16 @@ class UnreadItem(Base):
     archived: Mapped[bool] = mapped_column(Boolean, default=False)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class CalendarMutation(Base):
+    __tablename__ = "calendar_mutations"
+    __table_args__ = (UniqueConstraint("request_id", "revision"),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    request_id: Mapped[str] = mapped_column(ForeignKey("event_requests.id"), index=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(30), default="prepared")
+    payload_cipher: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

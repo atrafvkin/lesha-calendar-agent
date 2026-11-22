@@ -175,12 +175,21 @@ class TelegramUI:
         if data:
             owner.edit_calendar_id = None
             owner.edit_expires_at = None
+        if self.settings.pending_enabled and (
+            text == "/requests" or data and data.startswith("p:")
+        ):
+            from app.pending_ui import render
+
+            return await render(session, owner, data or "p:list:0", self.vault, self.settings)
         if data and data.startswith("n:"):
             from app.unread import render
 
             return await render(session, owner, data, self.vault, self.settings)
         if data == "menu":
-            return view(TEXT["menu"], menu())
+            rows = menu()
+            if self.settings.pending_enabled:
+                rows.append([button("мои заявки", "p:list:0")])
+            return view(TEXT["menu"], rows)
         if data == "google":
             try:
                 url = await self.google.authorization_url(session)

@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     openai_model: str = "gpt-6-luna"
     event_write_mode: Literal["off", "test", "owner"] = "off"
     test_calendar_id: int | None = None
+    pending_enabled: bool = True
     recurring_enabled: bool = False
     voice_enabled: bool = False
     image_enabled: bool = False

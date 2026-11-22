@@ -109,7 +109,9 @@ class GoogleEvents:
             and c["id"] != self.settings.test_calendar_id
         ]
 
-    async def request(self, method, calendar_id, account, event_id=None, instances=False, **kwargs):
+    async def request(
+        self, method, calendar_id, account, event_id=None, instances=False, move=False, **kwargs
+    ):
         url = EVENTS_URL + "/" + quote(calendar_id, safe="") + "/events"
         if event_id:
             url += "/" + quote(event_id, safe="")
@@ -117,6 +119,10 @@ class GoogleEvents:
             if method != "GET" or not event_id:
                 raise ValueError("instances is read only")
             url += "/instances"
+        if move:
+            if method != "POST" or not event_id or instances:
+                raise ValueError("move needs one existing event")
+            url += "/move"
         extra_headers = kwargs.pop("headers", {})
         for attempt in range(2):
             access, _ = await self.token(account, force=bool(attempt))

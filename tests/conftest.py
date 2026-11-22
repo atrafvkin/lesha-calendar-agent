@@ -21,6 +21,7 @@ def settings():
     return Settings(
         database_url="postgresql://test:test@localhost/test",
         owner_telegram_id=1234,
+        pending_enabled=False,  # Legacy scenario regressions; flow_c tests enable the new workflow.
         token_encryption_key=Fernet.generate_key().decode(),
         webhook_secret="x" * 40,
         public_base_url="https://calendar.example.com",

@@ -26,7 +26,7 @@ from app.security import authorized
 from app.urls import message_urls
 from app.voice import MAX_VOICES, SIMPLE_FIELDS, VoiceProblem, source_metadata, voice_metadata
 
-TERMINAL = ("succeeded", "cancelled", "unsupported")
+TERMINAL = ("succeeded", "cancelled", "unsupported", "deleted")
 
 
 class EventFlow:
@@ -36,6 +36,10 @@ class EventFlow:
         self.documents = DocumentInbox(self)
 
     async def changed(self, s, req, payload, work=False):
+        if self.settings.pending_enabled:
+            payload["flow_version"] = 2
+        if payload.get("edit_mode") == "created" and req.status == "checking":
+            req.status = "edit_checking"
         payload.pop("transcript_page", None)
         req.payload_cipher = self.vault.seal_json(payload)
         req.card_version += 1
@@ -108,6 +112,7 @@ class EventFlow:
                 "text": "",
                 "default_duration_minutes": owner.default_duration_minutes,
                 "write_mode": self.settings.event_write_mode,
+                "flow_version": 2 if self.settings.pending_enabled else 1,
                 "voices": [item],
             }
             remember_input(p, msg)
@@ -121,6 +126,8 @@ class EventFlow:
                 card_version=1,
             )
             s.add(req)
+            if self.settings.pending_enabled:
+                owner.active_request_id = req.id
             await s.flush()
             await enqueue(s, req, "card")
         await enqueue(s, req, "voice")
@@ -154,23 +161,36 @@ class EventFlow:
             if cb:
                 await self.callback(s, owner, update)
                 return True
-            active = await s.scalar(
-                select(EventRequest)
-                .where(
-                    EventRequest.owner_id == owner.id,
-                    EventRequest.status.not_in(TERMINAL),
+            if self.settings.pending_enabled:
+                active = (
+                    await s.get(EventRequest, owner.active_request_id)
+                    if owner.active_request_id
+                    else None
                 )
-                .order_by(EventRequest.created_at.desc())
-                .limit(1)
-            )
+                if active and active.status in (*TERMINAL, "ready"):
+                    owner.active_request_id, active = None, None
+            else:
+                active = await s.scalar(
+                    select(EventRequest)
+                    .where(
+                        EventRequest.owner_id == owner.id,
+                        EventRequest.status.not_in(TERMINAL),
+                    )
+                    .order_by(EventRequest.created_at.desc())
+                    .limit(1)
+                )
             if await self.images.continuation(s, owner, update):
                 return True
             pending_write = await s.get(WriteOperation, active.id) if active else None
-            if active and (
-                active.status in ("writing", "uncertain")
-                or (
-                    pending_write
-                    and pending_write.status not in ("rejected", "succeeded", "test_cleaned")
+            if (
+                active
+                and command != "/new"
+                and (
+                    active.status in ("writing", "uncertain", "mutating", "mutation_unknown")
+                    or (
+                        pending_write
+                        and pending_write.status not in ("rejected", "succeeded", "test_cleaned")
+                    )
                 )
             ):
                 await notice(
@@ -180,18 +200,24 @@ class EventFlow:
             if command == "/cancel":
                 if active:
                     active.revision += 1
-                    active.status = "cancelled"
                     p = self.vault.open_json(active.payload_cipher)
+                    if p.get("edit_mode") == "created":
+                        p["edit"]["action"] = "cancel"
+                        active.status = "edit_loading"
+                        await enqueue(s, active, "mutation")
+                    else:
+                        active.status = "cancelled"
                     remember_input(p, msg)
                     await self.changed(s, active, p)
                 else:
                     await notice(s, self.vault, update.update_id, owner.id, "no_active")
                 return True
             if command == "/new":
-                if active:
+                if active and not self.settings.pending_enabled:
                     active.revision += 1
                     active.status = "cancelled"
                     await self.changed(s, active, self.vault.open_json(active.payload_cipher))
+                owner.active_request_id = None
                 active = None
                 owner.edit_calendar_id, owner.edit_expires_at = None, None
                 text = text.partition(" ")[2].strip()
@@ -223,6 +249,11 @@ class EventFlow:
             if urls:
                 await self.documents.accept(s, owner, update, active, urls=urls)
                 return True
+            if self.settings.pending_enabled:
+                from app.pending_ui import ambiguous
+
+                if await ambiguous(self, s, owner, update, text):
+                    return True
             if active:
                 p = self.vault.open_json(active.payload_cipher)
                 answer = (
@@ -247,8 +278,20 @@ class EventFlow:
                     active.revision += 1
                     active.awaiting_field = None
                     p.pop("approved_conflicts", None)
-                    if answer:
+                    if previous_field in ("edit", "created_edit") and self.settings.pending_enabled:
+                        p["patch_text"] = text
+                        p["patch_context"] = source_metadata(msg, now(), p["timezone_snapshot"])
+                        active.status = "patching"
+                    elif answer:
                         p["parsed"], active.status = answer, "checking"
+                        if p.get("edit_mode") == "created":
+                            p["patch_fields"] = list(
+                                set(p.get("patch_fields", [])) | {previous_field}
+                            )
+                    elif p.get("edit_mode") == "created":
+                        p["patch_text"] = text
+                        p["patch_context"] = source_metadata(msg, now(), p["timezone_snapshot"])
+                        active.status = "patching"
                     elif active.parse_calls < 3:
                         p["clarification"] = text
                         p["clarification_field"] = previous_field
@@ -276,6 +319,7 @@ class EventFlow:
                 "text": text,
                 "default_duration_minutes": owner.default_duration_minutes,
                 "write_mode": self.settings.event_write_mode,
+                "flow_version": 2 if self.settings.pending_enabled else 1,
             }
             remember_input(payload, msg)
             req = EventRequest(
@@ -288,6 +332,8 @@ class EventFlow:
                 card_version=1,
             )
             s.add(req)
+            if self.settings.pending_enabled:
+                owner.active_request_id = req.id
             await s.flush()
             await enqueue(s, req, "card")
             if req.status == "parsing":
@@ -303,7 +349,7 @@ class EventFlow:
             or req.owner_id != owner.id
             or not parts[2].isdigit()
             or not current_button(req, self.vault.open_json(req.payload_cipher), int(parts[2]))
-            or req.card_message_id != cb.message.message_id
+            or not await self.known_message(s, req, cb.message.message_id)
         ):
             await notice(s, self.vault, update.update_id, owner.id, "stale", cb.id)
             return
@@ -323,6 +369,35 @@ class EventFlow:
                 req.card_version += 1
                 await enqueue(s, req, "card")
             return
+        if self.settings.pending_enabled:
+            from app.event_mutations import callback as mutation_callback
+
+            if await mutation_callback(self, s, owner, update, req, p, action):
+                return
+            if action == "new":
+                owner.active_request_id = None
+                await notice(s, self.vault, update.update_id, owner.id, "new_prompt", cb.id)
+                return
+            if action == "resume" and req.status in ("awaiting", "conflict", "error"):
+                owner.active_request_id = req.id
+                p.setdefault("dialog", {}).pop("last_key", None)
+                p["callback_id"] = cb.id
+                await self.changed(s, req, p)
+                return
+            if action in ("add_now", "edit") and req.status == "ready":
+                req.revision += 1
+                p["callback_id"] = cb.id
+                p.pop("ready", None)
+                if action == "add_now":
+                    req.status = "checking"
+                    p["write_authorized_revision"] = req.revision
+                else:
+                    req.status, req.awaiting_field = "awaiting", "edit"
+                    p.update(reason="edit", edit_mode="draft", patch_calls=0)
+                    p.pop("write_authorized_revision", None)
+                    owner.active_request_id = req.id
+                await self.changed(s, req, p, work=action == "add_now")
+                return
         if req.status in TERMINAL:
             await notice(s, self.vault, update.update_id, owner.id, "stale", cb.id)
             return
@@ -416,6 +491,20 @@ class EventFlow:
         else:
             await notice(s, self.vault, update.update_id, owner.id, "stale", cb.id)
             return
+        if p.get("edit_mode") == "created" and action.startswith("cal."):
+            p["patch_fields"] = list(set(p.get("patch_fields", [])) | {"calendar"})
         req.revision += 1
+        if self.settings.pending_enabled:
+            if action == "anyway":
+                p["write_authorized_revision"] = req.revision
+            if req.status == "awaiting":
+                owner.active_request_id = req.id
+            if req.status == "cancelled" and owner.active_request_id == req.id:
+                owner.active_request_id = None
         p["callback_id"] = cb.id
         await self.changed(s, req, p, work=work)
+
+    async def known_message(self, session, req, message_id):
+        from app.event_mutations import known_message
+
+        return await known_message(session, req, message_id, self.vault)

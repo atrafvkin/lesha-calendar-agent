@@ -86,6 +86,7 @@ class ImageInbox:
                 "text": "",
                 "default_duration_minutes": owner.default_duration_minutes,
                 "write_mode": flow.settings.event_write_mode,
+                "flow_version": 2 if flow.settings.pending_enabled else 1,
             }
             req = EventRequest(
                 id=uuid4().hex,
@@ -97,6 +98,8 @@ class ImageInbox:
                 card_version=0,
             )
             s.add(req)
+            if flow.settings.pending_enabled:
+                owner.active_request_id = req.id
             await s.flush()
         req.status = "image_collecting"
         batches = p.setdefault("image_batches", [])

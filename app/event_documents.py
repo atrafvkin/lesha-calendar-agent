@@ -47,6 +47,7 @@ class DocumentInbox:
             text=(msg.text if kind == "url" else msg.caption) or "",
             default_duration_minutes=owner.default_duration_minutes,
             write_mode=f.settings.event_write_mode,
+            flow_version=2 if f.settings.pending_enabled else 1,
             document=document,
         )
         data["source_kind"] = kind
@@ -61,6 +62,8 @@ class DocumentInbox:
             card_version=1,
         )
         session.add(req)
+        if f.settings.pending_enabled:
+            owner.active_request_id = req.id
         await session.flush()
         await enqueue(session, req, "card")
         await enqueue(session, req, "document")

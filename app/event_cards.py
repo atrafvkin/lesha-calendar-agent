@@ -141,11 +141,65 @@ def card(request, payload):
             else "conflict_question"
         )
         body += "\n\n❓ " + t[question]
+    elif status in ("edit_scope", "delete_scope"):
+        body = t[status]
+        rows.append(
+            [
+                button(t["scope_one"], callback(request, "scope.one")),
+                button(t["scope_all"], callback(request, "scope.all")),
+            ]
+        )
+    elif status == "edit_proposal":
+        from app.mutation_display import changes
+
+        body = t["edit_proposal"] + "\n\n" + changes(payload) + "\n\n❓ сохранить эти изменения?"
+        rows.append([button(t["save_edit"], callback(request, "save_edit"))])
+    elif status in ("mutation_unknown", "mutation_error", "edit_conflict"):
+        body = t[status]
+        if payload.get("mutation_error") == "moved_external_change":
+            body = (
+                "слот уже перенесён в выбранный календарь, но затем изменился. "
+                "остальные правки не записаны. загрузите актуальную версию."
+            )
+        action = "mutation_retry" if status == "mutation_unknown" else "reload_edit"
+        rows.append([button(t[action], callback(request, action))])
+    elif status == "deleted":
+        return {
+            "text": t["deleted"],
+            "reply_markup": {"inline_keyboard": [[button(TEXT["labels"]["menu"], "menu")]]},
+        }
+    elif status == "ready":
+        ready = payload.get("ready", {})
+        deadline = ready.get("deadline") or ready.get("shown_deadline")
+        time_label = (
+            datetime.fromisoformat(deadline)
+            .astimezone(zone(payload["timezone_snapshot"]))
+            .strftime("%H:%M")
+            if deadline
+            else "после доставки карточки"
+        )
+        body = t["ready_deadline"].format(time=time_label)
+        rows.append([button(t["add_now"], callback(request, "add_now"))])
+        rows.append([button(t["edit"], callback(request, "edit"))])
     elif status == "succeeded":
         if transcripts:
             rows.append([button(t["transcript_show"], callback(request, "transcript.0"))])
+        if payload.get("flow_version") == 2:
+            rows.insert(
+                0,
+                [
+                    button(t["leave"], callback(request, "leave")),
+                    button(t["edit"], callback(request, "edit_created")),
+                    button(t["delete"], callback(request, "delete_created")),
+                ],
+            )
         rows.append([button(TEXT["labels"]["menu"], "menu")])
-        return success_card(request, payload, rows)
+        rendered = success_card(request, payload, rows)
+        if payload.get("flow_version") == 2:
+            rendered["text"] = (
+                escape(payload.get("result_heading") or t["created"]) + "\n\n" + rendered["text"]
+            )
+        return rendered
     elif status == "cancelled":
         return {
             "text": t["receipt"]["cancelled"],
@@ -160,7 +214,15 @@ def card(request, payload):
         rows.append([button(t["reconcile"], callback(request, "reconcile"))])
     else:
         body = t.get(status, t["parsing"])
-    if parsed and status in ("awaiting", "checking", "conflict", "writing", "uncertain", "error"):
+    if parsed and status in (
+        "awaiting",
+        "ready",
+        "checking",
+        "conflict",
+        "writing",
+        "uncertain",
+        "error",
+    ):
         details = known_details(parsed, payload, show_timezone=status != "conflict")
         if details:
             body = details + "\n\n" + body
@@ -171,7 +233,22 @@ def card(request, payload):
         "writing",
         "uncertain",
     ) and not payload.get("write_started"):
-        rows.append([button(t["cancel"], callback(request, "cancel"))])
+        if payload.get("edit_mode") != "created":
+            rows.append([button(t["cancel"], callback(request, "cancel"))])
+    if payload.get("edit_mode") == "created" and status not in (
+        "mutating",
+        "mutation_unknown",
+        "succeeded",
+        "deleted",
+    ):
+        rows.append([button(t["cancel_edit"], callback(request, "cancel_edit"))])
+    if payload.get("flow_version") == 2 and status in ("awaiting", "conflict", "error"):
+        rows.append(
+            [
+                button(t["resume"], callback(request, "resume")),
+                button(t["new"], callback(request, "new")),
+            ]
+        )
     if transcripts:
         rows.append([button(t["transcript_show"], callback(request, "transcript.0"))])
     rows.append([button(TEXT["labels"]["menu"], "menu")])

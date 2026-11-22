@@ -97,6 +97,8 @@ class Worker:
                     EventJob.kind.in_(
                         (
                             "work",
+                            "timer",
+                            "mutation",
                             "card",
                             "notice",
                             "cleanup",
@@ -148,7 +150,7 @@ class Worker:
                 req = await s.get(EventRequest, job.request_id)
                 if job.kind == "card":
                     repeat = repeat or bool(req and req.card_version > req.delivered_version)
-                elif req and req.status in ("succeeded", "cancelled"):
+                elif req and req.status in ("succeeded", "cancelled", "deleted"):
                     dialog = self.handler.vault.open_json(req.payload_cipher).get("dialog", {})
                     # A late delivery can append an ID while this cleanup is running.
                     # Recheck under the same owner lock used to enqueue it.

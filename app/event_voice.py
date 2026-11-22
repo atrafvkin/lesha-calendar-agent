@@ -29,7 +29,7 @@ class VoicePipeline:
             await pipe.transition(job, "error", error="voice_disabled", retryable=False)
             return False
         async with pipe.sessions() as s:
-            if await s.get(WriteOperation, req.id):
+            if await s.get(WriteOperation, req.id) and p.get("edit_mode") != "created":
                 return False
         if item["calls"] >= MAX_CALLS or item["download_attempts"] >= 3:
             await pipe.transition(job, "error", error="voice_attempt_limit", retryable=False)
@@ -100,6 +100,15 @@ class VoicePipeline:
             if item["role"] == "new":
                 data["text"] = text
                 row.status = "unsupported" if unsupported_source(text) else "parsing"
+            elif (
+                item["field"] in ("edit", "created_edit") and self.pipeline.settings.pending_enabled
+            ):
+                data["patch_text"] = text
+                data["patch_context"] = {
+                    k: item[k]
+                    for k in ("received_at", "reference_at", "origin_kind", "source_kind")
+                }
+                row.status, row.awaiting_field = "patching", None
             else:
                 answer = simple_answer(
                     data["parsed"],
@@ -137,6 +146,9 @@ class VoicePipeline:
                 else:
                     row.status, row.awaiting_field = "awaiting", item["field"]
                     # Keep the concrete question and the saved draft.
+            if data.get("edit_mode") == "created" and row.status == "checking":
+                data["patch_fields"] = list(set(data.get("patch_fields", [])) | {item["field"]})
+                row.status = "edit_checking"
             item["status"] = "applied"
             row.card_version += 1
             await enqueue(s, row, "card")
