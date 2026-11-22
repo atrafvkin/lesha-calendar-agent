@@ -37,7 +37,9 @@ usage input/output/total: утро2117/464/2581, вечер2118/217/2335,
 
 ## часть b
 
-реализована, ещё не выпущена: minute polling; обновление расписания после обнаруженных
+выпущена: runtime5bee25e480859cb23ff2d53c660820410069f231,
+deployment89cb5fae-e4f1-4118-87c5-cd8b20b8ce14 success, ci45014417253 success.
+minute polling; обновление расписания после обнаруженных
 изменений и записи бота; отдельные encrypted unread_items с состоянием доставки.
 кнопка «увидел» не меняет google. список у расписания сохраняется после рестартов,
 утренний перенос выполняется только после доставки доступного входа. нет120секундного ttl.
@@ -47,17 +49,25 @@ usage input/output/total: утро2117/464/2581, вечер2118/217/2335,
 
 уведомления включаются отдельной узкой операторской командой flow_ops enable-notifications,
 только mine/olya/household, кроме тестового. остальные свойства сравниваются до/после.
-команда ещё не выполнялась. ci45013619428 для d0e352d: полный postgres-набор,
+команда выполнена: personal id3; notify=true у2/3/4/5/6, false у1/7.
+roles_hash dcc9ae33b5be64c134ebd69eea875a03726fd9c5913251dacb518e6566c5d8f3
+сохранён до/после, режим owner. ci45013619428 для d0e352d: полный postgres-набор,
 миграции и docker прошли; последующие небольшие правки проходят повторный ci.
 flow_probe_b проверяет baseline/add/patch/cancel, конкретные различия и точное эхо
 на одном сохранённом marked test id с очисткой; не подменяет владельца telegram.
 
 ## часть c
 
-ещё не реализована и не включена. часовые заявки, несколько ожидающих и кнопки управления
-созданным событием не считать готовыми по наличию плана.
+реализована, полная проверка продолжается; ещё не выпущена. таймеры от ack, независимые
+ready, /requests, typed patch, явные правки и series scope, conditional patch/delete,
+восстановление move, unread created с действиями. production пока остаётся на b.
 
 техническая основа выбранной защиты последующих правок:
 [условные изменения google](https://developers.google.com/workspace/calendar/api/guides/version-resources),
 [штатный перенос](https://developers.google.com/workspace/calendar/api/v3/reference/events/move),
 [частичная правка](https://developers.google.com/workspace/calendar/api/v3/reference/events/patch).
+
+
+живая b-проба на runtime5bee25e: created/changed/concrete_diff/own_echo_suppressed/
+subsequent_external_visible/cancelled/test_event_cleaned/calendar_preferences_unchanged=true.
+telegram_dialog_test=false: это настоящие google api, не подмена сообщения владельца.

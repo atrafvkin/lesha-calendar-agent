@@ -41,6 +41,10 @@ async def setup_created(db, proposal):
     await click_new(h, await request(h), "add_now", 2)
     req = await request(h)
     assert req.status == "succeeded"
+    async with h.sessions() as session:
+        source = await session.get(
+            Calendar, h.vault.open_json(req.payload_cipher)["resolved"]["calendar_id"]
+        )
     h.events.http_calls = []
     h.events.fail_after = None
     for value in h.events.saved.values():
@@ -50,7 +54,9 @@ async def setup_created(db, proposal):
         h.events.http_calls.append((method, calendar, event_id, deepcopy(kwargs)))
         key = (calendar, event_id)
         # Store moved events under a tuple to distinguish source/destination.
-        current = h.events.saved.get(key, h.events.saved.get(event_id))
+        current = h.events.saved.get(
+            key, h.events.saved.get(event_id) if calendar == source.google_id else None
+        )
         if method == "GET":
             return httpx.Response(200, json=deepcopy(current)) if current else httpx.Response(404)
         assert current

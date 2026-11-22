@@ -390,6 +390,11 @@ class Mutations:
             op = await session.get(CalendarMutation, data["mutation_id"])
             payload = p.vault.open_json(op.payload_cipher)
         target = payload["target"]
+        if (
+            p.settings.event_write_mode == "off"
+            or p.settings.event_write_mode != data["write_mode"]
+        ):
+            return await self.rejected(job, op, payload, "disabled")
         current = await self.current(target)
         if op.kind == "delete":
             if current is None:

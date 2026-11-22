@@ -263,7 +263,8 @@ class CalendarSync:
             for op in operations:
                 result = p.vault.open_json(op.result_cipher) if op.result_cipher else {}
                 if result.get("sync_projection"):
-                    own[op.event_id] = dict(
+                    original = p.vault.open_json(op.payload_cipher)
+                    own[(original["google_id"], op.event_id)] = dict(
                         value=result["sync_projection"], operation=op.request_id
                     )
             mutations = await s.scalars(
