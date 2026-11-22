@@ -97,7 +97,15 @@ def known_details(parsed, payload, show_timezone=True):
                 ).astimezone(tz)
             lines.append("время: " + interval_label(start, end))
             if end > start:
-                lines.append("продолжительность: " + duration_label(start, end))
+                lines.append(
+                    "продолжительность: "
+                    + duration_label(start, end)
+                    + (
+                        " (по умолчанию)"
+                        if not parsed.get("end_time") and parsed.get("duration_minutes") is None
+                        else ""
+                    )
+                )
             if not parsed.get("exact_start"):
                 lines.append("время ориентировочное")
             if show_timezone and parsed.get("timezone_explicit"):
@@ -107,6 +115,14 @@ def known_details(parsed, payload, show_timezone=True):
                     lines.append(explicit)
         except (ValueError, TypeError, KeyError):
             pass
+    if not clock and not parsed.get("end_time"):
+        minutes = parsed.get("duration_minutes") or payload.get("default_duration_minutes", 60)
+        anchor = datetime(2000, 1, 1, tzinfo=UTC)
+        lines.append(
+            "продолжительность: "
+            + duration_label(anchor, anchor + timedelta(minutes=minutes))
+            + (" (по умолчанию)" if parsed.get("duration_minutes") is None else "")
+        )
     selected = next(
         (c for c in payload.get("calendars", []) if c["id"] == parsed.get("calendar_id")), None
     )
