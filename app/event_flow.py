@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
+from app.calendar_choice import calendar_answer
 from app.db import (
     DraftRevision,
     EventRequest,
@@ -18,7 +19,7 @@ from app.event_dialog import current_button, remember_input
 from app.event_documents import DocumentInbox, select_document
 from app.event_images_inbox import ImageInbox
 from app.event_queue import enqueue, notice
-from app.event_rules import simple_answer, unsupported_source
+from app.event_rules import clear_field_evidence, simple_answer, unsupported_source
 from app.image_dates import clear_visual_answer
 from app.pdfs import is_pdf
 from app.security import authorized
@@ -236,6 +237,8 @@ class EventFlow:
                     if p.get("parsed")
                     else None
                 )
+                if p.get("parsed") and active.awaiting_field == "calendar":
+                    answer = calendar_answer(p["parsed"], text, p.get("calendars", []))
                 if active.status == "awaiting":
                     remember_input(p, msg)
                     if answer and (active.awaiting_field != "date" or answer.get("date")):
@@ -362,6 +365,10 @@ class EventFlow:
                 c["id"] for c in p.get("calendars", [])
             }:
                 return
+            clear_field_evidence(p["parsed"], "calendar")
+            p["parsed"].setdefault("field_evidence", []).append(
+                dict(field="calendar", source="explicit", excerpt="owner calendar button")
+            )
             p["parsed"]["calendar_id"] = int(identifier)
             p["parsed"]["ambiguities"] = []
             req.status, work = "checking", True

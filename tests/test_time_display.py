@@ -42,8 +42,8 @@ def test_prompt_offset_format_can_be_answered_without_gpt(proposal, text, stored
 @pytest.mark.parametrize(
     "end,interval",
     [
-        ("2026-11-28T06:30:00Z", "28.11.2026 07:00–09:30"),
-        ("2026-11-29T06:30:00Z", "28.11.2026 07:00–29.11.2026 09:30"),
+        ("2026-11-28T06:30:00Z", "28 ноября (суббота) 07:00–09:30"),
+        ("2026-11-29T06:30:00Z", "28 ноября (суббота) 07:00–29 ноября (воскресенье) 09:30"),
     ],
 )
 def test_conflict_has_no_timezone_and_retains_overnight_date(proposal, end, interval):

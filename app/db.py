@@ -30,6 +30,7 @@ class Owner(Base):
     default_duration_minutes: Mapped[int] = mapped_column(Integer, default=60)
     morning_time: Mapped[str] = mapped_column(String(5), default="07:00")
     conflict_policy: Mapped[str] = mapped_column(String(40), default="ask_before_create")
+    default_calendar_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     edit_calendar_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     edit_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

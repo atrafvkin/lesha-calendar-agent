@@ -5,8 +5,9 @@ from uuid import uuid4
 
 from aiogram.exceptions import TelegramBadRequest
 
+from app.calendar_choice import choose_calendar, ensure_default_calendar
 from app.calendar_sync import CalendarSync
-from app.db import DraftRevision, EventJob, EventRequest, WriteOperation, lock_owner, now
+from app.db import DraftRevision, EventJob, EventRequest, Owner, WriteOperation, lock_owner, now
 from app.event_dialog import DialogDelivery, remember
 from app.event_documents import DocumentPipeline
 from app.event_flow import TERMINAL
@@ -261,7 +262,13 @@ class EventPipeline:
             raise GoogleProblem("recurring_disabled")
         account, calendars = await self.events.fresh_calendars(p.get("account"))
         writable = self.events.writable(calendars)
+        async with self.sessions.begin() as session:
+            await lock_owner(session, req.owner_id)
+            owner = await session.get(Owner, req.owner_id)
+            await ensure_default_calendar(session, owner)
+            default_id = owner.default_calendar_id
         try:
+            choose_calendar(p["parsed"], p, writable, default_id)
             unresolved = p.get("visual_dates", {}).get("unresolved_dates", [])
             if p["parsed"]["intent"] in ("single", "recurring"):
                 if "date" in unresolved:
@@ -279,6 +286,7 @@ class EventPipeline:
                 "unsupported" if exc.field == "unsupported" else "awaiting",
                 awaiting_field=exc.field,
                 reason=exc.reason,
+                parsed=p["parsed"],
                 series_anchor=p.get("series_anchor"),
                 calendars=[{"id": c["id"], "title": c["title"][:120]} for c in writable],
             )
@@ -295,6 +303,7 @@ class EventPipeline:
             data.update(
                 series_anchor=p.get("series_anchor"),
                 resolved=draft,
+                parsed=p["parsed"],
                 calendar_title=selected["title"],
             )
 
@@ -322,6 +331,7 @@ class EventPipeline:
                 conflicts=conflicts,
                 conflict_keys=keys,
                 resolved=draft,
+                parsed=p["parsed"],
                 calendar_title=selected["title"],
                 write_started=bool(operation),
                 conflict_page=0,

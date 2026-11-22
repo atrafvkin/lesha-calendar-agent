@@ -1,8 +1,9 @@
 from datetime import datetime
+from html import escape
 
+from app.display import date_label, duration_label, interval_label, known_details
 from app.event_rules import zone
 from app.telegram_ui import TEXT, button
-from app.time_display import timezone_label
 
 
 def callback(request, action):
@@ -14,65 +15,13 @@ def transcript_pages(payload):
     for i, voice in enumerate(payload.get("voices", []), 1):
         text = voice.get("transcript")
         if text:
-            for offset in range(0, len(text), 2800):
+            for offset in range(0, len(text), 500):
                 pages.append(
                     TEXT["events"]["transcript_item"].format(
-                        number=i, text=text[offset : offset + 2800]
+                        number=i, text=text[offset : offset + 500]
                     )
                 )
     return pages
-
-
-def known_details(parsed, payload, show_timezone=True):
-    t = TEXT["events"]["known"]
-    values = {"date": parsed.get("date") or parsed.get("partial_date")}
-    if parsed.get("exact_start"):
-        values["start"] = parsed.get("start_time")
-    if parsed.get("end_time"):
-        values["end"] = " ".join(v for v in (parsed.get("end_date"), parsed["end_time"]) if v)
-    else:
-        values["duration"] = parsed.get("duration_minutes") or payload.get(
-            "default_duration_minutes"
-        )
-    if show_timezone:
-        name = (
-            parsed.get("timezone")
-            if parsed.get("timezone_explicit")
-            else payload.get("timezone_snapshot")
-        )
-        reference = payload.get("resolved", {}).get("start") or payload.get("received_at")
-        if parsed.get("date"):
-            reference = parsed["date"] + "T" + (parsed.get("start_time") or "12:00")
-        values["timezone"] = timezone_label(name, reference)
-    selected = next(
-        (c for c in payload.get("calendars", []) if c["id"] == parsed.get("calendar_id")),
-        None,
-    )
-    if selected:
-        values["calendar"] = selected["title"]
-    recurrence = parsed.get("recurrence")
-    if recurrence:
-        labels = TEXT["events"]["weekdays"]
-        values["days"] = ", ".join(
-            labels[i] for i in sorted(set(recurrence["weekdays"])) if 0 <= i < 7
-        )
-        anchor = payload.get("series_anchor")
-        if anchor:
-            values.pop("date", None)
-            values["first_date"] = anchor["date"]
-        if recurrence["count"] is not None:
-            values["count"] = recurrence["count"]
-        if recurrence["until_date"]:
-            values["until"] = recurrence["until_date"]
-    lines = [t[k].format(value=v) for k, v in values.items() if v is not None]
-    if (
-        recurrence
-        and recurrence["count"] is None
-        and not recurrence["until_date"]
-        and "until_date" not in payload.get("visual_dates", {}).get("unresolved_dates", [])
-    ):
-        lines.append(TEXT["events"]["series_infinite"])
-    return "\n".join(lines)
 
 
 def checked_period(draft):
@@ -90,7 +39,7 @@ def card(request, payload):
     rows = []
     status = request.status
     parsed = payload.get("parsed") or {}
-    heading = t["heading"].format(summary=parsed.get("summary") or t["untitled"])
+    heading = parsed.get("summary") or "📝 новый слот"
     transcripts = transcript_pages(payload)
     if "transcript_page" in payload and transcripts:
         page = min(payload["transcript_page"], len(transcripts) - 1)
@@ -104,11 +53,13 @@ def card(request, payload):
                 button(t["transcript_next"], callback(request, f"transcript.{page + 1}"))
             )
         return {
-            "text": heading
-            + "\n\n"
-            + t["transcript_page"].format(page=page + 1, pages=len(transcripts))
+            "text": "<b>"
+            + escape(heading)
+            + "</b>\n\n"
+            + escape(t["transcript_page"].format(page=page + 1, pages=len(transcripts)))
             + "\n"
-            + transcripts[page],
+            + escape(transcripts[page]),
+            "parse_mode": "HTML",
             "reply_markup": {
                 "inline_keyboard": ([navigation] if navigation else [])
                 + [[button(t["transcript_back"], callback(request, "transcript_back"))]]
@@ -134,10 +85,10 @@ def card(request, payload):
         body = t["questions"].get(
             payload.get("reason"), t["questions"].get(field, t["questions"]["date"])
         )
-        body += "\n" + t["answer_next"]
+        body = t["answer_next"] + "\n❓ " + body
         if field == "calendar":
             rows += [
-                [button(f"{c['title'][:45]} · #{c['id']}", callback(request, f"cal.{c['id']}"))]
+                [button(c["title"][:60], callback(request, f"cal.{c['id']}"))]
                 for c in payload.get("calendars", [])
             ]
     elif status == "conflict":
@@ -152,8 +103,12 @@ def card(request, payload):
             start, end = [
                 datetime.fromisoformat(c[field]).astimezone(tz) for field in ("start", "end")
             ]
-            item["start"] = start.strftime("%d.%m.%Y %H:%M")
-            item["end"] = end.strftime("%H:%M" if start.date() == end.date() else "%d.%m.%Y %H:%M")
+            item["start"] = date_label(start.date()) + " " + start.strftime("%H:%M")
+            item["end"] = (
+                end.strftime("%H:%M")
+                if start.date() == end.date()
+                else date_label(end.date()) + " " + end.strftime("%H:%M")
+            )
             lines.append(t["conflict_item"].format(**item))
             if c.get("occurrence"):
                 lines.append(
@@ -215,33 +170,26 @@ def card(request, payload):
         rows.append([button(t["transcript_show"], callback(request, "transcript.0"))])
     rows.append([button(TEXT["labels"]["menu"], "menu")])
     suffix = t["test_mode"] if payload.get("write_mode") == "test" else ""
+    from app.display import escape_clipped
+
+    text = "<b>" + escape_clipped(heading, 500) + "</b>\n"
+    if "❓ " in body:
+        before, question = body.rsplit("❓ ", 1)
+        text += (
+            escape_clipped(suffix + before, 2700)
+            + "<b>❓ "
+            + escape_clipped(question, 500)
+            + "</b>"
+        )
+    else:
+        text += escape_clipped(suffix + body, 3200)
+    for label in ("дата", "время", "продолжительность", "календарь", "повтор"):
+        text = text.replace("\n" + label + ":", "\n<b>" + label + ":</b>")
     return {
-        "text": (heading + "\n" + body + suffix)[:4000],
+        "text": text,
+        "parse_mode": "HTML",
         "reply_markup": {"inline_keyboard": rows},
     }
-
-
-def plural(number, one, few, many):
-    return (
-        one
-        if number % 10 == 1 and number % 100 != 11
-        else few
-        if 2 <= number % 10 <= 4 and not 12 <= number % 100 <= 14
-        else many
-    )
-
-
-def duration_label(start, end):
-    from datetime import UTC
-
-    minutes = int((end.astimezone(UTC) - start.astimezone(UTC)).total_seconds() // 60)
-    hours, minutes = divmod(minutes, 60)
-    parts = []
-    if hours:
-        parts.append(f"{hours} {plural(hours, *TEXT['events']['receipt']['hours'])}")
-    if minutes or not parts:
-        parts.append(f"{minutes} {plural(minutes, *TEXT['events']['receipt']['minutes'])}")
-    return " ".join(parts)
 
 
 def success_card(request, payload, rows):
@@ -260,9 +208,7 @@ def success_card(request, payload, rows):
         and urlsplit(link).hostname in ("www.google.com", "calendar.google.com")
     ):
         title = f'<a href="{escape(link, quote=True)}">{title}</a>'
-    time_range = start.strftime("%H:%M") + "–" + end.strftime("%H:%M")
-    if start.date() != end.date():
-        time_range += t["overnight"].format(date=end.strftime("%d.%m.%Y"))
+    time_range = interval_label(start, end)
     lines = [f"<b>{title}</b>", ""]
     recurring = d.get("recurrence")
     if recurring:
@@ -270,17 +216,17 @@ def success_card(request, payload, rows):
         days = ", ".join(TEXT["events"]["weekdays"][i] for i in sorted(set(parsed["weekdays"])))
         lines.append(f"<b>{t['repeat']}:</b> {escape(days)}")
     else:
-        lines.append(f"<b>{t['date']}:</b> {start:%d.%m.%Y}")
+        lines.append(f"<b>{t['date']}:</b> {date_label(start.date())}")
     lines += [
         f"<b>{t['time']}:</b> {time_range}",
         f"<b>{t['duration']}:</b> {duration_label(start, end)}",
     ]
     if recurring:
-        lines.append(f"<b>{t['first']}:</b> {start:%d.%m.%Y}")
+        lines.append(f"<b>{t['first']}:</b> {date_label(start.date())}")
         # Finite series checked in full have their actual last local occurrence saved.
         until = parsed.get("until_date")
         if until:
-            ending = datetime.fromisoformat(until).strftime("%d.%m.%Y")
+            ending = date_label(datetime.fromisoformat(until).date())
         elif parsed.get("count"):
             from datetime import timedelta
 
@@ -293,13 +239,21 @@ def success_card(request, payload, rows):
                     last += timedelta(days=1)
                     while last.weekday() not in days:
                         last += timedelta(days=1)
-                ending = last.strftime("%d.%m.%Y") + t["count"].format(count=count)
+                ending = date_label(last) + t["count"].format(count=count)
             except OverflowError:
                 ending = t["after_count"].format(count=count)
         else:
             ending = t["infinite"]
         lines.append(f"<b>{t['ending']}:</b> {ending}")
     lines.append(f"<b>{t['calendar']}:</b> {escape(payload['calendar_title'])}")
+    if not payload.get("parsed", {}).get("exact_start", True):
+        lines.append("время ориентировочное")
+    from app.time_display import timezone_label
+
+    if payload.get("parsed", {}).get("timezone_explicit"):
+        offset = timezone_label(d["timezone"], start)
+        if offset != timezone_label(payload.get("timezone_snapshot"), start):
+            lines.append(offset or "")
     if recurring and d.get("has_unchecked"):
         lines += ["", t["window"]]
     return {

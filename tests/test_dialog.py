@@ -61,14 +61,14 @@ def test_safe_compact_final_and_missing_link(proposal):
         '<b><a href="https://calendar.google.com/calendar/event?eid=a&amp;b=c">'
         "&lt;b&gt;&amp;&quot; встреча</a></b>" in text
     )
-    for part in ["23.11.2026", "13:00–14:30", "1 час 30 минут", "&lt;семья&gt;&amp;"]:
+    for part in ["23 ноября (понедельник)", "13:00–14:30", "1 час 30 минут", "&lt;семья&gt;&amp;"]:
         assert part in text
     for part in ["заявка:", "часовой пояс", "Europe/Moscow", "начало:", "окончание:"]:
         assert part not in text
     p["result"] = {}
     assert "<a " not in card(req, p)["text"]
     p["resolved"]["end"] = "2026-11-24T00:30:00+03:00"
-    assert "до 24.11.2026" in card(req, p)["text"]
+    assert "24 ноября (вторник), 00:30" in card(req, p)["text"]
 
 
 @pytest.mark.parametrize(

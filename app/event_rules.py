@@ -90,6 +90,33 @@ def apply_current_year(parsed, context):
     return parsed
 
 
+def check_field_evidence(parsed):
+    for item in parsed.get("field_evidence", []):
+        if item["source"] == "conflict":
+            field = "time" if item["field"] == "duration" else item["field"]
+            raise NeedsField(field, field)
+
+
+def allowed_start(parsed):
+    return bool(parsed.get("start_time")) and (
+        parsed.get("exact_start")
+        or any(
+            item["field"] == "time"
+            and item["source"] == "approximate"
+            and bool(item.get("excerpt", "").strip())
+            for item in parsed.get("field_evidence", [])
+        )
+    )
+
+
+def clear_field_evidence(parsed, field):
+    fields = {field} | ({"duration"} if field == "time" else set())
+    parsed["field_evidence"] = [
+        item for item in parsed.get("field_evidence", []) if item["field"] not in fields
+    ]
+    return parsed
+
+
 def resolve_draft(parsed, context, calendars):
     """Returns validated instants or a concrete clarification, never a guessed date."""
     apply_current_year(parsed, context)
@@ -108,17 +135,7 @@ def resolve_draft(parsed, context, calendars):
         raise NeedsField("unsupported", parsed["intent"])
     if not parsed["summary"].strip():
         raise NeedsField("summary")
-    if parsed.get("ambiguities"):
-        codes = [value.casefold() for value in parsed["ambiguities"]]
-        if all(
-            ("time" in code or "врем" in code)
-            and not any(word in code for word in ("date", "дат", "zone", "пояс"))
-            for code in codes
-        ):
-            raise NeedsField("time", "exact_time")
-        code = codes[0]
-        if "calendar" not in code:
-            raise NeedsField("timezone" if "zone" in code else "date", "ambiguity")
+    check_field_evidence(parsed)
     if not parsed["date"] or parsed["date_precision"] in ("unknown", "yearless"):
         raise NeedsField("date", "full_date")
     if (
@@ -159,7 +176,7 @@ def resolve_draft(parsed, context, calendars):
                 raise NeedsField("timezone") from None
             if day != expected:
                 raise NeedsField("date", "ambiguity")
-    if not parsed["start_time"] or not parsed["exact_start"]:
+    if not allowed_start(parsed):
         raise NeedsField("time", "exact_time")
     tz_name = parsed["timezone"] if parsed["timezone_explicit"] else context["timezone_snapshot"]
     try:
@@ -311,7 +328,7 @@ def conversational_date_time(parsed, field, text, reference_at=None, timezone_na
         p.update(duration_minutes=duration, end_time=None, end_date=None)
     p["missing_fields"] = []
     p["ambiguities"] = []
-    return p
+    return clear_field_evidence(p, field)
 
 
 def simple_answer(
@@ -320,12 +337,15 @@ def simple_answer(
     """Return a copied draft for exact slots; None means a contextual GPT clarification."""
     conversational = conversational_date_time(parsed, field, text, reference_at, timezone_name)
     if conversational is not None:
+        clear_field_evidence(conversational, field)
         return apply_current_year(
             conversational, {"received_at": year_reference_at, "timezone_snapshot": timezone_name}
         )
     p = dict(parsed)
     text = text.strip()
-    if field == "time" and re.fullmatch(r"\d{1,2}:\d{2}", text):
+    if field == "summary" and 0 < len(text) <= 300:
+        p["summary"] = text
+    elif field == "time" and re.fullmatch(r"\d{1,2}:\d{2}", text):
         try:
             clock = time.fromisoformat(text.zfill(5))
         except ValueError:
@@ -412,7 +432,7 @@ def simple_answer(
         return None
     p["missing_fields"] = []
     p["ambiguities"] = []
-    return p
+    return clear_field_evidence(p, field)
 
 
 def busy_interval(event, calendar_zone):

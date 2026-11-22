@@ -163,7 +163,7 @@ def test_relative_date_checked_against_frozen_original(proposal, context):
 
 @pytest.mark.parametrize(
     "ambiguities,expected",
-    [(["Время встречи не указано"], "time"), (["time unclear", "date unclear"], "date")],
+    [(["Время встречи не указано"], "time"), (["time unclear", "date unclear"], "time")],
 )
 def test_time_only_ambiguity_requests_clock_without_clearing_date_problem(
     proposal, context, ambiguities, expected

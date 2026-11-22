@@ -46,17 +46,16 @@ def resolve_series(parsed, context, calendars):
         type(r["count"]) is not int or not 1 <= r["count"] <= 2147483647
     ):
         raise NeedsField("series_end")
-    if not parsed["start_time"] or not parsed["exact_start"]:
+    from app.event_rules import allowed_start, check_field_evidence
+
+    check_field_evidence(parsed)
+    if not allowed_start(parsed):
         raise NeedsField("time", "exact_time")
     name = parsed["timezone"] if parsed["timezone_explicit"] else context["timezone_snapshot"]
     try:
         tz = ZoneInfo(name or "")
     except (ValueError, ZoneInfoNotFoundError):
         raise NeedsField("timezone", "series_zone") from None
-    if any("zone" in a for a in parsed.get("ambiguities", [])):
-        raise NeedsField("timezone", "series_zone")
-    if any("calendar" not in a for a in parsed.get("ambiguities", [])):
-        raise NeedsField("date", "ambiguity")
     until = (
         source_date(r["until_date"], r["until_precision"], context, "series_end")
         if r["until_date"] is not None

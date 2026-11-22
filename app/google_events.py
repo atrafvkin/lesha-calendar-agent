@@ -25,6 +25,7 @@ def calendar_data(c, remote):
         "purpose": c.purpose,
         "description": c.google_description,
         "busy": c.busy,
+        "section": c.section,
         "available": c.available,
         "role": c.access_role,
         "timezone": remote.get(c.google_id, {}).get("timeZone", "UTC"),

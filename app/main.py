@@ -78,7 +78,10 @@ def create_app(settings=None, bot_override=None):
         clean_orphan_images(max_age=0)  # Local files from a dead process; no workers yet.
         # Seed only missing owner. A deploy never resets saved preferences.
         async with sessions.begin() as session:
-            await ensure_owner(session, settings.owner_telegram_id)
+            from app.calendar_choice import ensure_default_calendar
+
+            owner = await ensure_owner(session, settings.owner_telegram_id)
+            await ensure_default_calendar(session, owner)
             await wake_schedule(session, settings)
             await wake_sync(session, settings)
             if settings.schedule_enabled:

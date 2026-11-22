@@ -39,9 +39,11 @@ corrections have priority; unexplained contradictions require clarification.
 For EACH date (start, explicit end date, series until), supply short typed provenance:
 source=pixels/caption/previous/none, zero-based image_index, precision and exact short
 excerpt. explicit requires a visible full year. relative in PIXELS must NEVER use
-received_at or reference_at from Telegram. Only an unambiguously visible full source
-anchor (with year) on the screenshot can anchor 'today/tomorrow/day after tomorrow'.
-Return that anchor as YYYY-MM-DD, its exact anchor_excerpt and relative_days=0/1/2.
+received_at or reference_at from Telegram. An unambiguously visible source
+anchor (full date or day/month without year) on the screenshot can anchor
+'today/tomorrow/day after tomorrow'.
+Return that anchor as YYYY-MM-DD if year visible, otherwise DD.MM; exact anchor_excerpt
+and relative_days=0/1/2. For missing year application uses the request year, not its day/month.
 Without this visual anchor leave date null, precision unknown, preserve relative
 excerpt and request full date. Never assume screenshot was taken or chat happened today.
 For relative CAPTION only, use that part's reference_at in timezone_snapshot;
@@ -105,15 +107,26 @@ def guarded_date(value, ev, parts, timezone, previous, received_at=None):
         if ev["precision"] != "relative" or offset is None or offset != ev["relative_days"]:
             return None, False
         if ev["source"] == "pixels":
-            if not full_year(ev["anchor_excerpt"]):
+            if full_year(ev["anchor_excerpt"]):
+                anchor = date.fromisoformat(ev["visual_anchor"])
+            elif received_at:
+                from app.event_rules import apply_current_year, conversational_date_time
+
+                partial = conversational_date_time({}, "date", ev["anchor_excerpt"])
+                if not partial or not partial.get("partial_date"):
+                    return None, False
+                apply_current_year(
+                    partial, {"received_at": received_at, "timezone_snapshot": timezone}
+                )
+                anchor = date.fromisoformat(partial["date"])
+            else:
                 return None, False
-            anchor = date.fromisoformat(ev["visual_anchor"])
         else:
             anchor = (
                 datetime.fromisoformat(part["reference_at"]).astimezone(ZoneInfo(timezone)).date()
             )
         calculated = (anchor + timedelta(days=offset)).isoformat()
-        return (calculated, True) if value == calculated else (None, False)
+        return (calculated, True) if value in (None, calculated) else (None, False)
     except (ValueError, TypeError, KeyError):
         return None, False
 
