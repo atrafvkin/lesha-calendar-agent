@@ -121,7 +121,7 @@ class ParserContext(BaseModel):
     received_at: AwareDatetime
     reference_at: AwareDatetime | None
     timezone_snapshot: str = Field(max_length=80)
-    source_kind: Literal["text", "forward", "voice", "image"]
+    source_kind: Literal["text", "forward", "voice", "image", "pdf"]
     origin_kind: Literal["direct", "forward"] | None = None
     default_duration_minutes: int = Field(ge=1, le=1440)
     calendars: list[ParserCalendar] = Field(max_length=50)
@@ -180,7 +180,13 @@ class EventParser:
                     input=source,
                     text_format=schema,
                     reasoning={"effort": "low"},
-                    max_output_tokens=2200 if schema.__name__ == "VisualEvent" else 1400,
+                    max_output_tokens=(
+                        7000
+                        if schema.__name__ == "DocumentEvents"
+                        else 2200
+                        if schema.__name__ == "VisualEvent"
+                        else 1400
+                    ),
                     store=False,
                 )
             except (APIError, ValidationError):

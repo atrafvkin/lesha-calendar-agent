@@ -8,6 +8,7 @@ from aiogram.exceptions import TelegramBadRequest
 from app.calendar_sync import CalendarSync
 from app.db import DraftRevision, EventJob, EventRequest, WriteOperation, lock_owner, now
 from app.event_dialog import DialogDelivery, remember
+from app.event_documents import DocumentPipeline
 from app.event_flow import TERMINAL
 from app.event_images import ImagePipeline
 from app.event_queue import enqueue
@@ -18,6 +19,7 @@ from app.google_events import confirmed_result, event_body
 from app.image_dates import guard_text_clarification
 from app.images import ImageService
 from app.parser import ParseProblem
+from app.pdfs import PdfService
 from app.schedule import Schedule
 from app.telegram_ui import TEXT
 from app.voice import VoiceService
@@ -27,6 +29,7 @@ class EventPipeline:
     def __init__(self, settings, sessions, vault, bot, parser, events, voice=None, images=None):
         self.settings, self.sessions, self.vault = settings, sessions, vault
         self.bot, self.parser, self.events = bot, parser, events
+        self.documents = DocumentPipeline(self, PdfService(bot))
         self.schedule = Schedule(self)
         self.calendar_sync = CalendarSync(self)
         self.dialog = DialogDelivery(self)
@@ -112,6 +115,12 @@ class EventPipeline:
         req, p = await self.snapshot(job)
         if req is None:
             return False
+        if job.kind == "document":
+            return (
+                await self.documents.parse(job, req, p)
+                if req.status == "document_parsing"
+                else False
+            )
         if job.kind == "image":
             return (
                 await self.images.parse(job, req, p)

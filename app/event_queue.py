@@ -104,6 +104,7 @@ class Worker:
                             "image",
                             "schedule",
                             "calendar_sync",
+                            "document",
                         )
                     ),
                     EventJob.run_at <= now(),
@@ -129,7 +130,7 @@ class Worker:
         try:
             async with asyncio.timeout(85):
                 if (job.kind == "work" and job.attempts > 6) or (
-                    job.kind in ("voice", "image") and job.attempts > 3
+                    job.kind in ("voice", "image", "document") and job.attempts > 3
                 ):
                     await self.handler.exhausted(job)
                     repeat = False

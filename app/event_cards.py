@@ -114,7 +114,22 @@ def card(request, payload):
                 + [[button(t["transcript_back"], callback(request, "transcript_back"))]]
             },
         }
-    if status == "awaiting":
+    if status == "document_select":
+        body = t["document_choose"]
+        for i, item in enumerate(payload["document"]["candidates"]):
+            value = item["parsed"]
+            body += (
+                "\n\n"
+                + str(i + 1)
+                + ". "
+                + value["summary"][:180]
+                + "\n"
+                + known_details(value, payload, show_timezone=False)
+            )
+            rows.append(
+                [button(str(i + 1) + ". " + value["summary"][:45], callback(request, f"doc.{i}"))]
+            )
+    elif status == "awaiting":
         field = request.awaiting_field
         body = t["questions"].get(
             payload.get("reason"), t["questions"].get(field, t["questions"]["date"])

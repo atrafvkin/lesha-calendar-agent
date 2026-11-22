@@ -19,6 +19,7 @@ dependencies = [
   "mutagen>=1.47,<2",
   "aiohttp>=3.11,<4",
   "pillow>=12,<14",
+  "pypdf>=6,<7",
 ]
 
 [dependency-groups]

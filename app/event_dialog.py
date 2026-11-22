@@ -18,6 +18,7 @@ PROCESSING = {
     "voice_ready",
     "image_collecting",
     "image_parsing",
+    "document_parsing",
     "checking",
     "writing",
 }

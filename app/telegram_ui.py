@@ -153,6 +153,7 @@ class TelegramUI:
                 duration=owner.default_duration_minutes,
                 morning=owner.morning_time,
                 schedule=LABEL["yes" if self.settings.schedule_enabled else "no"],
+                pdf=LABEL["yes" if self.settings.pdf_enabled else "no"],
                 notifications=LABEL["yes" if self.settings.change_notifications_enabled else "no"],
                 sync=LABEL["yes" if self.settings.calendar_sync_enabled else "no"],
                 event_mode=TEXT["event_modes"][self.settings.event_write_mode],

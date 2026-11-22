@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     recurring_enabled: bool = False
     voice_enabled: bool = False
     image_enabled: bool = False
+    pdf_enabled: bool = False
     schedule_enabled: bool = False
     calendar_sync_enabled: bool = False
     change_notifications_enabled: bool = False

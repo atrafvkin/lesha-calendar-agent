@@ -15,10 +15,12 @@ from app.db import (
     now,
 )
 from app.event_dialog import current_button, remember_input
+from app.event_documents import DocumentInbox, select_document
 from app.event_images_inbox import ImageInbox
 from app.event_queue import enqueue, notice
 from app.event_rules import simple_answer, unsupported_source
 from app.image_dates import clear_visual_answer
+from app.pdfs import is_pdf
 from app.security import authorized
 from app.voice import MAX_VOICES, SIMPLE_FIELDS, VoiceProblem, source_metadata, voice_metadata
 
@@ -29,6 +31,7 @@ class EventFlow:
     def __init__(self, settings, sessions, vault):
         self.settings, self.sessions, self.vault = settings, sessions, vault
         self.images = ImageInbox(self)
+        self.documents = DocumentInbox(self)
 
     async def changed(self, s, req, payload, work=False):
         payload.pop("transcript_page", None)
@@ -193,6 +196,9 @@ class EventFlow:
                 if not text:
                     await notice(s, self.vault, update.update_id, owner.id, "new_prompt")
                     return True
+            if is_pdf(msg):
+                await self.documents.accept(s, owner, update, active)
+                return True
             if msg.photo or msg.document or msg.media_group_id:
                 await self.images.accept(s, owner, update, active)
                 return True
@@ -318,6 +324,18 @@ class EventFlow:
             await notice(s, self.vault, update.update_id, owner.id, "write_in_progress", cb.id)
             return
         work = False
+        if action.startswith("doc.") and req.status == "document_select" and not operation:
+            selected = action.partition(".")[2]
+            if not selected.isdigit() or int(selected) >= len(p["document"]["candidates"]):
+                return
+            if not self.settings.pdf_enabled or p["write_mode"] != self.settings.event_write_mode:
+                return
+            req.revision += 1
+            p["callback_id"] = cb.id
+            await select_document(s, req, p, int(selected), self.vault)
+            await self.changed(s, req, p)
+            await enqueue(s, req)
+            return
         if action.startswith("page.") and req.status == "conflict":
             page = action[5:]
             if page.isdigit() and int(page) < (len(p.get("conflicts", [])) + 3) // 4:
@@ -356,6 +374,13 @@ class EventFlow:
                 p["parsed"]["end_time"], p["parsed"]["end_date"] = None, None
             req.status, req.awaiting_field, p["reason"] = "awaiting", "time", "time"
         elif action == "retry" and req.status == "error" and p.get("retryable") and not operation:
+            if p.get("document_error"):
+                req.revision += 1
+                req.status = "document_parsing"
+                p["callback_id"] = cb.id
+                await self.changed(s, req, p)
+                await enqueue(s, req, "document")
+                return
             if p.get("image_error"):
                 req.revision += 1
                 req.status = "image_parsing"
