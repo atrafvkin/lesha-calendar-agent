@@ -163,3 +163,29 @@ async def test_series_reads_range_once_and_checks_later_instances(settings):
     assert len(result) == 1 and route.call_count == 1
     assert result[0]["occurrence"] == "2035-11-28T12:30:00+00:00"
     assert route.calls[0].request.url.params["timeMax"] == intervals[-1]["end"]
+
+
+async def test_conditional_header_is_forwarded_without_overriding_authorization(settings):
+    from unittest.mock import AsyncMock
+
+    import httpx
+    import respx
+
+    from app.google_events import GoogleEvents
+
+    api = GoogleEvents(settings, None, None, None)
+    api.token = AsyncMock(return_value=("test-access", None))
+    with respx.mock as router:
+        route = router.patch(
+            "https://www.googleapis.com/calendar/v3/calendars/cal/events/event"
+        ).mock(return_value=httpx.Response(200, json={"id": "event"}))
+        await api.request(
+            "PATCH",
+            "cal",
+            "account",
+            "event",
+            headers={"If-Match": '"version"'},
+            json={"summary": "test"},
+        )
+        assert route.calls[0].request.headers["if-match"] == '"version"'
+        assert route.calls[0].request.headers["authorization"] == "Bearer test-access"

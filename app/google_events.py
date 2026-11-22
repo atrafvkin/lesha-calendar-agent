@@ -117,16 +117,22 @@ class GoogleEvents:
             if method != "GET" or not event_id:
                 raise ValueError("instances is read only")
             url += "/instances"
+        extra_headers = kwargs.pop("headers", {})
         for attempt in range(2):
             access, _ = await self.token(account, force=bool(attempt))
             try:
                 async with httpx.AsyncClient(timeout=15) as client:
                     response = await client.request(
-                        method, url, headers={"Authorization": "Bearer " + access}, **kwargs
+                        method,
+                        url,
+                        headers={**extra_headers, "Authorization": "Bearer " + access},
+                        **kwargs,
                     )
             except httpx.HTTPError:
                 raise GoogleProblem(
-                    "write_uncertain" if method == "POST" else "temporary_error"
+                    "write_uncertain"
+                    if method in ("POST", "PATCH", "PUT", "DELETE")
+                    else "temporary_error"
                 ) from None
             if response.status_code != 401:
                 return response
