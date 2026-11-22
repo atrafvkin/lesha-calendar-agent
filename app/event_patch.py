@@ -58,6 +58,29 @@ For moving time keep date unless explicitly changed. Weekly recurrence only. Rus
 
 
 async def propose(parser, previous, text, context, calendars):
+    import re
+
+    if re.fullmatch(
+        r"(?:в\s+)?\d{1,2}:\d{2}(?:\s+на\s+\d{1,4}\s*(?:мин(?:ут(?:а|ы)?)?|ч(?:ас(?:а|ов)?)?))?",
+        text.strip().casefold(),
+    ):
+        from app.event_rules import simple_answer
+
+        answer = simple_answer(
+            previous,
+            "time",
+            text,
+            context.get("reference_at"),
+            context["timezone_snapshot"],
+            context.get("received_at"),
+        )
+        if answer:
+            fields = ["time"] + (["duration"] if "на" in text else [])
+            return (
+                apply_patch(previous, dict(fields=fields, proposal=answer), context),
+                fields,
+                {"model": "deterministic", "total_tokens": 0},
+            )
     source = dict(
         previous=previous,
         comment=text,

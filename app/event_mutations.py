@@ -214,7 +214,11 @@ class Mutations:
         raw = await self.current(target)
         if raw is None:
             return await self.deleted(job, req, data)
-        if raw.get("recurrence") and not edit.get("scope") and edit["action"] != "cancel":
+        if (
+            (raw.get("recurrence") or raw.get("recurringEventId"))
+            and not edit.get("scope")
+            and edit["action"] != "cancel"
+        ):
             await p.transition(
                 job, "edit_scope" if edit["action"] == "edit" else "delete_scope", edit=edit
             )
