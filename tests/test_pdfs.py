@@ -227,3 +227,36 @@ async def test_pdf_overflow_is_explicit_no_silent_first_event(db, proposal, monk
     req = await request(h)
     assert req.status == "error" and h.events.insert_calls == 0
     assert h.vault.open_json(req.payload_cipher)["error"] == "pdf_many"
+
+
+@pytest.mark.parametrize("scenario", ["yearless", "zone", "relative"])
+async def test_pdf_date_provenance_and_explicit_zone(db, proposal, monkeypatch, scenario):
+    from app.db import now
+    from tests.test_images import evidence
+
+    h, parser = await pdf_setup(db, proposal, monkeypatch)
+    value = parser.return_value[0]["events"][0]
+    if scenario == "yearless":
+        value.update(date=None, partial_date="28.11", date_precision="yearless")
+        value["date_evidence"] = evidence(
+            source="pixels", image_index=0, precision="yearless", excerpt="28 ноября"
+        )
+        h.pipeline.documents.service.download.return_value["text"] = "28 ноября"
+    elif scenario == "relative":
+        value.update(date=None, date_precision="relative")
+        value["date_evidence"] = evidence(
+            source="pixels", image_index=0, precision="relative", excerpt="завтра"
+        )
+        h.pipeline.documents.service.download.return_value["text"] = "завтра"
+    else:
+        value.update(timezone="+05:00", timezone_explicit=True)
+    await h.flow.accept(update())
+    await drain(h)
+    req = await request(h)
+    data = h.vault.open_json(req.payload_cipher)
+    if scenario == "relative":
+        assert req.status == "awaiting" and h.events.insert_calls == 0
+    elif scenario == "yearless":
+        assert data["parsed"]["date"] == f"{now().year}-11-28"
+    else:
+        assert req.status == "succeeded" and data["resolved"]["start"].endswith("+05:00")
