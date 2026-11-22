@@ -114,7 +114,12 @@ async def main(kind):
             if expected == 2
             else [("2035-11-28", "06:10")]
         )
-        valid = valid and all(not x["unresolved"] for x in slots)
+        valid = valid and all(
+            not x["unresolved"] and x["timezone"] in ("+03:00", "Europe/Moscow") for x in slots
+        )
+        valid = valid and sorted(x["end"] for x in slots) == (
+            ["06:30", "08:30"] if expected == 2 else ["06:30"]
+        )
         print(
             json.dumps(
                 dict(

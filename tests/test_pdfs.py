@@ -260,3 +260,39 @@ async def test_pdf_date_provenance_and_explicit_zone(db, proposal, monkeypatch, 
         assert data["parsed"]["date"] == f"{now().year}-11-28"
     else:
         assert req.status == "succeeded" and data["resolved"]["start"].endswith("+05:00")
+
+
+@pytest.mark.parametrize(
+    "length,chunks", [(8_000_001, []), (None, [b"x" * 4_000_001, b"y" * 4_000_000])]
+)
+async def test_pdf_stream_limits_even_when_metadata_is_missing(
+    monkeypatch, tmp_path, length, chunks
+):
+    from app import pdfs
+    from tests.test_voice import DownloadClient, Response
+
+    client = DownloadClient([Response(length=length, chunks=chunks)])
+    monkeypatch.setattr(pdfs.aiohttp, "ClientSession", lambda **kwargs: client)
+    bot = SimpleNamespace(
+        token="synthetic",
+        get_file=AsyncMock(
+            return_value=SimpleNamespace(file_size=None, file_path="documents/file.pdf")
+        ),
+    )
+    with pytest.raises(PdfProblem, match="pdf_size"):
+        await pdfs.PdfService(bot).download({"file_id": "id"}, tmp_path / "out")
+    assert client.calls[0][1]["allow_redirects"] is False
+
+
+async def test_pdf_download_exception_does_not_leak_token(tmp_path, caplog):
+    import traceback
+
+    from app.pdfs import PdfService
+
+    secret = "synthetic-pdf-token"
+    bot = SimpleNamespace(
+        get_file=AsyncMock(side_effect=RuntimeError("https://api.telegram.org/" + secret))
+    )
+    with pytest.raises(PdfProblem) as exc:
+        await PdfService(bot).download({"file_id": "id"}, tmp_path / "out")
+    assert secret not in "".join(traceback.format_exception(exc.value)) + caplog.text
