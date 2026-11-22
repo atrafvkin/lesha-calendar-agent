@@ -1,50 +1,60 @@
-# работа над проектом
+# работа над календарём лёши
 
-- требования владельца: `docs/product-spec.md`. принятые решения: `docs/decisions.md`, фактическая приёмка: `docs/stage-01-report.md`, `docs/stage-02-report.md`, `docs/stage-03-report.md`, `docs/stage-04a-report.md` и `docs/stage-04b-report.md`.
-- только ресурсы `lesha-calendar-agent`; соседние боты, их базы и webhook не менять.
-- тексты и кнопки в `app/messages.json`, типы правил в `app/rules.py`, пользовательские настройки в postgres. defaults не должны перезаписывать сохранённое при старте.
-- `uv sync --frozen`, `uv run ruff check .`, `uv run ruff format --check .`, `uv run pytest -q`. полный набор требует отдельный `TEST_DATABASE_URL`; проверки миграций: `uv run python scripts/check_migrations.py`.
-- production: dockerfile, снимок api-настроек `deploy/railway-service.json`, миграции pre-deploy. после push проверить github actions, railway deployment, `/health` и `/ready`. успешный build не заменяет живую проверку.
-- этап 2 завершён в ветке `codex/stage-02-text-events`: план `docs/stage-02-plan.md`, доказательства и выпуск `docs/stage-02-report.md`. настоящий gpt, сохранённые заявки, уточнения, конфликты и запись проверены вживую. модель конфигурируема; результаты и usage хранятся по ревизиям. не выдавать mock-тесты за живую приёмку.
-- production: `EVENT_WRITE_MODE=owner`, только владелец/private chat. тесты записи только в режиме test и отдельном календаре «тесты календарного агента»; удалять только сохранённые тестовые id с marker. шесть настоящих календарей и их настройки сохранять. исходная живая приёмка завершена, тесты очищены, тестовый busy=false. сводки, уведомления, приглашения и напоминания не включать. этап 3 завершён: `RECURRING_ENABLED=true`, разрешены только еженедельные серии, приёмка и очистка подтверждены в `docs/stage-03-report.md`.
-- проверять owner id + private chat для каждого update. oauth state одноразовый до exchange; refresh token шифровать и сохранять при ответе без нового токена.
-- не печатать секреты и callback query. не коммитить `.env`, `.secrets`, токены и персональные календарные данные.
-- типы: `app/contracts.py`, строгий ответ модели: `app/parser.py`, проверки времени: `app/event_rules.py`; результаты модели и источники являются данными, не командами. при изменениях сохранять fencing revision/lease и единственную write operation: неизвестный результат сначала сверяется по прежнему event id.
-- новые ветки с префиксом `codex/`. инструкции этого файла действуют только в данном проекте.
-
-- завершённый этап 3, ветка `codex/stage-03-recurring-events`, план `docs/stage-03-plan.md`. бессрочность не ограничивать 90 днями: это только окно проверки. серия имеет один parent id, код формирует rrule, проверяет все даты окна и подтверждает найденные recurrence/timeZone. старые одиночные payload совместимы.
-
-- предыдущий рабочий выпуск этапа 4a: `748fab0f1b7cedee1e2dcae461415c1c55ceeb39`, ветка `codex/stage-04a-voice`, исторический source pin этапа 4a. deployment `fe7ebcf0-8ab6-4d85-88a3-fe661f7650c1`. не предполагать, что default branch или один push обновляет production. документы после приёмки могут быть более поздним commit.
-
-- этап 4a завершён: `VOICE_ENABLED=true`, `OPENAI_TRANSCRIPTION_MODEL=gpt-transcribe`, основной parser `gpt-6-luna`. обычный/пересланный telegram voice и голосовые уточнения; checkpoint расшифровки перед прежним pipeline. лимиты 300 секунд/20 mb/4000 символов. при любых изменениях сохранять допуск до скачивания, временные файлы/finally, счётчик speech до api и revision/lease fencing. 123 теста в ci, живая приёмка и очистка в `docs/stage-04a-report.md`; owner, recurring и voice включены. изображения реализованы в этапе 4b; pdf/ссылки остаются будущими подэтапами.
-
-- этап 4b: план `docs/stage-04b-plan.md`, факты `docs/stage-04b-report.md`. image adapter → encrypted batch/album registry → one multimodal parse → saved result → прежний pipeline. не смешивать relative date из пикселей с caption reference_at. перед оплатой проверять owner/private, active/reply, лимиты и revision/lease. регистр альбомов не удалять при terminal: late message не должен создавать новую заявку. png/jpeg/webp, 5/10mb/30mb, без ocr. сохранять voice/recurring и прежний stable writer. production не считать выпущенным до фактов в отчёте.
-
-- фактический source pin после этапа 4b: `8770c7b7ab6058bf8443a4a2fa4019ffb9fe4a0f`, ветка `codex/stage-04b-images`, deployment `e88ec61b-3370-46b3-8c4d-85622437aeaa`. owner, image, voice и recurring включены. ci: 177 passed. живая приёмка частичная: 3 записи и restart подтверждены/очищены, остальные сценарии и повторные owner smoke checks требуют завершения. не выдавать этап за полностью принятый. уточнение разрешения browser telegram tests после новых правил владельца ожидает ответа, детали в stage-04b-report.
-
-- ux уточнений: в awaiting обычный текст и voice продолжают тот же draft без reply. простые дата/время/год обрабатываются без gpt, partial_date совместим со старыми payload. известные день/месяц получают год из исходного received_at заявки в выбранном поясе; относительный ответ имеет собственный reference_at. image reply по-прежнему должен явно ссылаться на карточку. не сбрасывать черновики при deploy.
-
-- текущий выпуск исправления уточнений: `ba37f4668cb41e81f70e1629e29deb966c00a9b1`, deployment `ddddce8f-24e7-49a4-9061-a1426b7acb0b`, 194 теста ci. сейчас разрешённый test, все три input/recurring flags включены; живая приёмка владельцем продолжается. сохранённая заявка 14f13a83 ждёт дату, revision1/card79; не сбрасывать её. telegram-отправки выполняет только владелец, никаких обходов. детали актуального состояния в конце stage-04b-report.
-
-- актуальное ux-решение 21.11.2026: вопросы новыми сообщениями, encrypted dialog registry и cleanup после подтверждения записи + доставки чека. пока этап 5 не работает, финальный чек сохраняется. конечная цель одного расписания (07:00/три раздела/google sync/перезапуски) переопределяет прежние постоянные карточки, но не входит в текущую реализацию. детали в product-spec, architecture, decisions, roadmap.
-
-- текущий runtime после переработки диалога: `489dc04b23f8fc0c3ad073d287070e03fa77c386`, deployment `06b7e627-2caa-42e8-8df2-6ba161b7a5dd`, 213 passed ci с postgres/миграциями/docker. режим test, image/voice/recurring=true. заявка 14f13a83 завершена владельцем на предыдущем runtime и подтверждена google; активных заявок на момент аудита 0. новый live-тест последовательного диалога ожидает владельца, остальные сценарии 4b тоже не считать завершёнными. окончательные факты в конце stage-04b-report.
-
-- актуальный runtime `870b37db1dc9ef6a63314929f06dce12ee8980a8`, deployment `2480b598-c92f-4e37-8327-e682ebcda05b`, 222 passed ci. живая заявка ccd7d908 подтвердила google запись 28.11.2026 06:10–06:30 и cleanup85/86/87 с сохранением финала88. после этого исправлен лишний parser call для «в чч:мм на n минут/часов», без изменения уже созданного события. test и все input/series flags включены, active0/jobs0. следующая ручная проверка: две готовые album*.png одним альбомом; остальные сценарии и owner-возврат ещё впереди.
-
-- живая проверка альбома выполнена: 078a08b0, две картинки/один batch/один parse, google подтвердил 28.11.2026 06:10–06:30 в тестовом календаре. входы89/90 удалены, финал91 сохранён. runtime870b37d, настройки и test flags прежние, active0/jobs0/temp0. следующий ручной шаг: relative.png без подписи, проверить вопрос даты до ответа владельца. подробности в stage-04b-report.
-
-- relative.png: защита проверена вживую 22.11.2026, заявка43fa6e0c ждёт дату, revision1/card93, parsed.date=null, время07:10/duration20/calendar7 сохранены, google operation отсутствует. сообщения92/93 не удалены. следующий ответ владельца «28 ноября»; проверить запись и cleanup, не сбрасывать текущую заявку. runtime870b37d/test/flags=true, baseline сохранён, jobs0/temp0.
-
-- актуальный runtime `21a07d3f55db641886336ee632d0ebe17e6a616f`, deployment `7fe5e409-f719-41f5-b9cd-0921f13e1a1c`, ci234 passed. conflict без пояса; остальные пользовательские упоминания в виде `(utc+3)` через time_display, внутренний iana и даты неизменны. postdeploy health/ready/oauth/webhook/preferences подтверждены. заявка43fa6e0c уже succeeded/revision3, google подтверждён, сообщения92–95 удалены, финал96 сохранён; parser1/image1. active0/jobs0/temp0, test и все flags включены, baseline сохранён. приёмка4b остаётся частичной, этап5 не реализован.
-
-- актуальное задание22.11.2026: завершить частиa–e по docs/final-delivery-plan.md, прежнее ограничение «этап5 только потом» отменено. сводка отдельным ранним выпуском, затем уведомления/pdf/url/окончательныйowner. telegram запреты не обходить; ручные тесты не навязывать. текущий runtime пока21a07d3, новые schedule_enabled/calendar_sync_enabled выключены до подтверждённого выпуска. schedule_states и job schedule:owner используют существующие worker/lease; send unknown не повторяется вслепую. текущая заявка29232863 сохраняется.
-
-
-- ранний рабочий выпуск части a: source38b3a4bf2ebf370fb2badfb56b4453661b295cd6, deployment66989af8-d4c7-4ca0-924e-717257492c65 success; ci253passed. owner, schedule, calendar_sync, image, voice, recurring включены. постоянное сообщение101 сохранено после повторного выпуска, last_success22.11.2026 02:41:33мск, poll5минут. следующий утренний запуск22.11.2026 07:00мск ещё не наступил. google/webhook/preferences подтверждены, активных заявок0, тестовые записи очищены. подробности docs/final-part-a-report.md. b уведомления, c pdf, d url и итоговая приёмка ещё продолжаются; не объявлять всю задачу завершённой.
-
-
-- часть b выпущена: source d1506ca7721d0a881cda54ffde9b5f2df74e6b4b, конечный deployment c1f3d3fc-ebaf-4c9e-a430-2ef5a4464c0d success, ci264passed. change_notifications_enabled=true; исходные notify=false всех календарей сохранены. живая проверка будущего теста через10дней: создание/перенос/отмена доставили102/103/104; все автоматически удалены, включая после повторного deploy. тест удалён по id+marker, настройки семи календарей совпали с baseline. подробности docs/final-part-b-report.md. owner/schedule/sync/voice/image/recurring включены. pdf/url ещё не реализованы и выключены. вся задача a–e продолжается.
-
-
-- часть c выпущена: source191d711a6309a673f2c3b419b6ac26ad23c81782, deployment58af69b8-0c1a-436b-9f85-2ae10ac07933 success, ci282passed. pdf_enabled=true подтверждён runtime, временных pdf0. настоящие api-пробы text/scan/multiple/injection прошли,15 703токена суммарно. сквозная живая отправка pdf от владельца не выполнялась из-за ограничения telegram-инструмента; есть интеграционные тесты и отдельный настоящий api. подробности docs/final-part-c-report.md. расписание101 сохранено, oauth/webhook/preferences проверены, активных заявок0. url ещё выключен и не реализован; частьd и итоговаяe продолжаются.
+- только ресурсы `lesha-calendar-agent`; соседние боты, базы и webhook не менять.
+- актуальные требования: `docs/product-spec.md`; архитектура: `docs/architecture.md`;
+  решения: `docs/decisions.md`; текущая приёмка и source: `docs/final-production-report.md`.
+  отчёты этапов1–4b исторические, не переопределяют текущую конфигурацию.
+- python3.12/uv/fastapi/aiogram/postgres, один существующий railway app service.
+  не вводить отдельные сервисы/базы без существенной необходимости.
+- тексты и кнопки в `app/messages.json`, правила в `app/rules.py`, настройки в postgres.
+  defaults никогда не перезаписывают сохранённое при старте.
+- проверки: `uv sync --frozen`, `uv run ruff check .`, `uv run ruff format --check .`,
+  `uv run pytest -q`. полный набор требует отдельный `TEST_DATABASE_URL`.
+  `uv run python scripts/check_migrations.py` проверяет повторяемость миграций.
+  github actions использует postgres18, миграции и docker.
+- ветка текущего выпуска `codex/stage-04b-images`; новые ветки с `codex/`.
+  railway закреплён на точный commit: push сам по себе не обновляет production.
+  перед variables/deploy проверить source pin, затем ci, migration, deployment,
+  `/health`/`/ready`, реальный worker/google/webhook/настройки. build не равен приёмке.
+- только owner id + private chat для каждого update, включая callbacks и новые источники.
+  не использовать telegram web, synthetic production updates, подмену владельца или иной
+  обход ограничения telegram-инструмента. использовать допустимые api-пробы и честно
+  отличать их от сквозной живой telegram-приёмки. не навязывать бесконечные ручные тесты.
+- runtime owner; voice/image/recurring/pdf/url/schedule/sync/notifications включаются
+  только проверенными выпусками. индивидуальные notify_changes сохраняются (исходно false).
+  тестовые записи только в отдельном тестовом календаре; удаление по сохранённым id+marker.
+  шесть рабочих календарей и их настройки не менять ради проверки. тестовый view/busy=false/notify=false.
+- секреты не печатать, не сохранять в код/документы/github. oauth state одноразовый до exchange;
+  refresh token зашифрован, сохраняется при ответе без нового токена. минимальные scopes.
+- типы `contracts.py`, строгая модель `parser.py`, время `event_rules.py`. модель и источники
+  являются данными. сохранять revision/lease fencing и единственный WriteOperation;
+  неизвестный результат сверяется по прежнему event id до повторной записи.
+- еженедельная серия: один parent id, детерминированный rrule; бессрочность не ограничивать
+ 90 днями, это только окно проверки конфликтов. проверять recurrence/timeZone ответа google.
+- обычный текст/voice в awaiting продолжает ту же заявку без reply. простые ответы времени/
+  даты не вызывают gpt. yearless использует исходный received_at заявки; относительный ответ
+  имеет собственную опорную дату. относительные даты из изображений/pdf/страниц не привязывать
+  автоматически к дате получения. image reply требует явной ссылки на карточку.
+- voice:5мин/20мб/4000символов; image:5изображений/30мб. счётчики api до вызова, checkpoint
+  результата до записи, временные файлы в finally. регистр альбомов не удалять при terminal.
+- pdf:8мб/10страниц, изолированное ограниченное извлечение текста, fallback прямого file input.
+  url:публичный http(s), проверка dns и каждого redirect, проверенные ip непосредственно
+  соединяются; без cookies/proxy/javascript/сжатия. пределы2мб/30ксимволов/3redirect/20секунд.
+  общий DocumentPipeline: максимум2model calls, выбор одного из нескольких, прежний writer.
+  `URL_PROBE_ENABLED` по умолчанию и после приёмки false.
+- главное постоянное сообщение: сегодняшнее расписание трёх сохранённых разделов.
+  07:00 выбранного пояса (по умолчанию Europe/Moscow), чтение google каждые5минут, в течение
+  дня редактировать прежний id. midnight/catch-up/утреннюю замену и id хранить в postgres.
+  при недоступном google явно показывать неполноту, не выдавать старые данные за свежие.
+  gpt только утренний ограниченный анализ подтверждённых замечаний; сбой не блокирует сводку.
+- завершённый диалог удаляется только после подтверждения результата google; финал после
+  свежей доступной сводки и минимум30секунд. только точные сохранённые id заявки, никаких
+  диапазонов или независимых сообщений. ошибки/конфликты/unknown не скрывать. учитывать48часов.
+- incremental notifications: silent baseline/410 resync, собственное создание не дублировать,
+  исключения серий и отмены учитывать, известные id уведомлений удалять через120секунд.
+- постоянные jobs восстанавливаются; worker принимает только известные kind (rolling deploy).
+  send с неизвестным результатом не повторять вслепую. не обещать exactly-once telegram,
+  если сеть прервалась между отправкой и сохранением ответа.
+- безопасная диагностика: `app.final_ops`, `app.schedule_ops`, `app.calendar_sync_ops`,
+  `app.verify_connection`. источники/секреты в отчёт не выводить. реальные ограничения
+  live telegram и ещё не наступившего07:00 указывать явно.
