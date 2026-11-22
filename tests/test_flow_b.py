@@ -156,7 +156,13 @@ async def test_inbox_does_not_overwrite_schedule_and_ack_is_idempotent(db):
         assert (await s.get(TelegramUpdate, 2)).status == "completed"
         assert "42" in vault.open_json((await s.get(UnreadItem, "a")).payload_cipher)["messages"]
     ack = incoming(uid=3, callback="n:ack:a").model_copy(deep=True)
-    ack.callback_query.message.message_id = 50
+    ack = ack.model_copy(
+        update={
+            "callback_query": ack.callback_query.model_copy(
+                update={"message": ack.callback_query.message.model_copy(update={"message_id": 50})}
+            )
+        }
+    )
     await ui.handle(ack)
     await ui.handle(ack)
     transport.delete_message.assert_awaited_once()
