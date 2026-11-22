@@ -193,3 +193,45 @@ async def test_night_unknown_outcome_and_dates(db):
         assert await roll_night(pipe, job) is False and patch.call_count == 1
         pipe.clock = lambda: datetime(2026, 11, 24, 4, tzinfo=UTC)
         assert await roll_night(pipe, job) is False and listing.call_count == 2
+
+
+async def test_real_calendar_task_block_silent_including_old_tombstone():
+    from app.calendar_sync import CalendarSync, projection
+    from app.event_rules import busy_interval
+    from app.schedule_view import project_event
+
+    description = (
+        "Изменения в названии, описании или прикрепленных файлах не сохранятся. "
+        "Чтобы изменить данные, перейдите по ссылке https://tasks.google.com/task/some_id."
+    )
+    event = dict(
+        id="taskblock",
+        iCalUID="taskblock@google.com",
+        summary="task",
+        eventType="focusTime",
+        description=description,
+        start={"dateTime": "2026-11-22T11:10:00+03:00"},
+        end={"dateTime": "2026-11-22T11:40:00+03:00"},
+    )
+    calendar = dict(google_id="cal", section="mine")
+    assert project_event(event, calendar, "Europe/Moscow", DAY) is None
+    assert busy_interval(event, "UTC") is None
+    ordinary = dict(event, description="working session")
+    assert project_event(ordinary, calendar, "Europe/Moscow", DAY)
+    assert project_event(dict(event, eventType="default"), calendar, "Europe/Moscow", DAY)
+    api = AsyncMock()
+    pipe = SimpleNamespace(events=SimpleNamespace(request=api))
+    sync = CalendarSync(pipe)
+    cal = SimpleNamespace(id=1, title="mine", google_id="cal", account_id="account")
+    state = {"events": {}, "token": "previous"}
+    for incoming in [
+        event,
+        dict(event, summary="updated"),
+        {"id": "taskblock", "status": "cancelled"},
+    ]:
+        api.return_value = httpx.Response(200, json={"items": [incoming], "nextSyncToken": "next"})
+        assert await sync.page(cal, state, {}) == []
+    state["events"]["taskblock"] = projection(event)
+    assert await sync.page(cal, state, {}) == []
+    api.return_value = httpx.Response(200, json={"items": [ordinary], "nextSyncToken": "new"})
+    assert len(await sync.page(cal, state, {})) == 1

@@ -27,6 +27,7 @@ from app.db import (
     now,
 )
 from app.display import date_label, escape_clipped, event_title, interval_label
+from app.task_blocks import is_task_block, legacy_task_projection
 
 JOB_ID = "calendar_sync:owner"
 
@@ -183,6 +184,9 @@ class CalendarSync:
         body = response.json()
         stage = state.setdefault("stage", {})
         for event in body.get("items", []):
+            if is_task_block(event):
+                stage[event["id"]] = {"task": True, "parent": None}
+                continue
             stage[event["id"]] = {
                 "value": projection(event),
                 "own": own.get((cal.google_id, event.get("id")), own.get(event.get("id")))
@@ -205,7 +209,15 @@ class CalendarSync:
         changes = []
         # Parents before exceptions, independent of API page ordering.
         for key, item in sorted(stage.items(), key=lambda pair: bool(pair[1]["parent"])):
+            if item.get("task"):
+                events.pop(key, None)
+                continue
             before, after = events.get(key), item["value"]
+            if legacy_task_projection(before):
+                before = None
+            if legacy_task_projection(after):
+                events.pop(key, None)
+                continue
             if key not in events and item["parent"] and item["original"]:
                 parent = events.get(item["parent"])
                 if parent:
@@ -298,7 +310,9 @@ class CalendarSync:
                 del records[key]  # Re-enabling starts a fresh silent baseline.
         pending = data.setdefault("pending", {})
         for key in list(pending):
-            if str(pending[key]["cal_id"]) not in chosen:
+            if str(pending[key]["cal_id"]) not in chosen or legacy_task_projection(
+                pending[key]["after"] or pending[key]["before"]
+            ):
                 del pending[key]
         if not pending:
             data["due"] = None

@@ -471,6 +471,10 @@ def simple_answer(
 
 
 def busy_interval(event, calendar_zone):
+    from app.task_blocks import is_task_block
+
+    if is_task_block(event):
+        return None
     if event.get("status") == "cancelled" or event.get("transparency") == "transparent":
         return None
     if any(

@@ -5,6 +5,7 @@ from html import escape
 from zoneinfo import ZoneInfo
 
 from app.display import date_label, event_title
+from app.task_blocks import is_task_block
 
 SECTIONS = {"mine": "моё расписание", "olya": "расписание оли", "household": "домашний персонал"}
 
@@ -33,7 +34,7 @@ def event_interval(event, timezone):
 
 
 def project_event(event, calendar, timezone, day):
-    if event.get("status") == "cancelled":
+    if event.get("status") == "cancelled" or is_task_block(event):
         return None
     start, end = event_interval(event, calendar.get("timezone", timezone))
     left, right = day_bounds(day, timezone)
