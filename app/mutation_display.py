@@ -17,7 +17,10 @@ def changes(data):
             if key == "recurrence":
                 a = "серия" if before.get(key) else "одна встреча"
                 b = "серия по новым правилам" if after.get(key) else "одна встреча"
-            lines.append(f"{label}: {str(a)[:350]} → {str(b)[:350]}")
+            from app.sync_display import difference_excerpt
+
+            a, b = difference_excerpt(str(a), str(b))
+            lines.append(f"{label}: {a} → {b}")
     if any(before.get(k) != after.get(k) for k in ("start", "end")):
 
         def label(value):

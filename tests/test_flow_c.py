@@ -266,3 +266,27 @@ async def test_hour_deadline_survives_transcript_and_menu(db, proposal):
     await click_new(h, await request(h), "transcript_back", 3)
     assert h.vault.open_json((await request(h)).payload_cipher)["ready"]["deadline"] == deadline
     assert h.events.insert_calls == 0
+
+
+async def test_overdue_timer_after_start_asks_instead_of_creating(db, proposal):
+    from sqlalchemy import update
+
+    from app.db import EventJob, now
+    from tests.test_dialog import message
+    from tests.test_event_flow import request
+
+    h = await setup_new(db, proposal)
+    await h.flow.accept(message(1, "встреча"))
+    await settle(h)
+    req = await request(h)
+    data = h.vault.open_json(req.payload_cipher)
+    late = datetime.fromisoformat(data["resolved"]["start"]) + timedelta(minutes=1)
+    h.pipeline.clock = lambda: late
+    h.pipeline.pending.clock = lambda: late
+    async with h.sessions.begin() as s:
+        await s.execute(update(EventJob).where(EventJob.kind == "timer").values(run_at=now()))
+    await settle(h)
+    row = await request(h)
+    assert row.status == "awaiting" and row.awaiting_field == "date"
+    assert h.vault.open_json(row.payload_cipher)["parsed"]["summary"] == proposal["summary"]
+    assert h.events.insert_calls == 0

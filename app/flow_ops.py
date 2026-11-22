@@ -10,7 +10,15 @@ from sqlalchemy import select, text
 from app.calendar_choice import ensure_default_calendar
 from app.calendar_sync import wake_sync
 from app.config import Settings
-from app.db import Calendar, Owner, UnreadItem, lock_owner, make_database
+from app.db import (
+    Calendar,
+    CalendarMutation,
+    EventRequest,
+    Owner,
+    UnreadItem,
+    lock_owner,
+    make_database,
+)
 from app.schedule import wake_schedule
 
 
@@ -55,6 +63,23 @@ async def main(action):
             items = list(
                 await session.scalars(select(UnreadItem).where(UnreadItem.owner_id == owner.id))
             )
+            requests = list(
+                await session.scalars(
+                    select(EventRequest).where(
+                        EventRequest.owner_id == owner.id,
+                        EventRequest.status.not_in(
+                            ("succeeded", "cancelled", "unsupported", "deleted")
+                        ),
+                    )
+                )
+            )
+            mutations = list(
+                await session.scalars(
+                    select(CalendarMutation).where(
+                        CalendarMutation.status.not_in(("done", "rejected"))
+                    )
+                )
+            )
             print(
                 json.dumps(
                     dict(
@@ -78,6 +103,13 @@ async def main(action):
                         unread=sum(i.read_at is None for i in items),
                         uncertain=sum(i.delivery == "uncertain" for i in items),
                         mode=settings.event_write_mode,
+                        pending_enabled=settings.pending_enabled,
+                        active_dialog=bool(owner.active_request_id),
+                        request_statuses={
+                            status: sum(r.status == status for r in requests)
+                            for status in sorted({r.status for r in requests})
+                        },
+                        unresolved_mutations=len(mutations),
                     ),
                     ensure_ascii=False,
                 )
