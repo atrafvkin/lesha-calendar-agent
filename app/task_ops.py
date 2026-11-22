@@ -12,6 +12,7 @@ from app.google import GoogleService
 from app.google_tasks import access_token, task_lists
 from app.schedule import wake_schedule
 from app.security import Vault
+from app.task_menu import set_selected
 
 
 async def main(select_list=None):
@@ -19,28 +20,39 @@ async def main(select_list=None):
     engine, sessions = make_database(settings.sql_url)
     vault = Vault(settings.token_encryption_key.get_secret_value())
     try:
+        owner = settings.owner_telegram_id
+        candidate = None
+        if select_list:
+            async with sessions() as s:
+                conn = await s.get(GoogleConnection, owner)
+                original = (
+                    await s.get(TaskAccess, (owner, conn.account_calendar_id)) if conn else None
+                )
+            if not original:
+                raise SystemExit("tasks grant required")
+            token = await access_token(original, GoogleService(settings, vault), sessions)
+            matches = [i["id"] for i in await task_lists(token) if i["title"] == select_list]
+            if len(matches) != 1:
+                raise SystemExit("task list name missing or ambiguous")
+            candidate = matches[0]
         async with sessions.begin() as s:
-            owner = settings.owner_telegram_id
             await lock_owner(s, owner)
             conn = await s.get(GoogleConnection, owner)
             row = (
                 await s.get(TaskAccess, (owner, conn.account_calendar_id), with_for_update=True)
-                if conn and conn.account_calendar_id
+                if conn
                 else None
             )
-            if select_list:
-                if row is None:
-                    raise SystemExit("tasks grant required")
-                token = await access_token(row, GoogleService(settings, vault))
-                matches = [
-                    item["id"] for item in await task_lists(token) if item["title"] == select_list
-                ]
-                if len(matches) != 1:
-                    raise SystemExit("task list name missing or ambiguous")
-                selected = set(vault.open_json(row.lists_cipher))
-                selected.update(matches)
-                row.lists_cipher = vault.seal_json(sorted(selected))
-                await wake_schedule(s, settings)
+            if candidate:
+                if (
+                    not row
+                    or row.account_id != original.account_id
+                    or row.refresh_cipher != original.refresh_cipher
+                ):
+                    raise SystemExit("tasks connection changed")
+                if set_selected(row, vault, candidate, True):
+                    row.menu_cipher = None
+                    await wake_schedule(s, settings)
             job = await s.scalar(
                 select(EventJob)
                 .where(EventJob.kind == "task_rollover")

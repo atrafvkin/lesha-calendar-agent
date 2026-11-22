@@ -1,11 +1,18 @@
+import asyncio
 import json
+import logging
 import math
 from datetime import timedelta
 from pathlib import Path
 
-from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
-from aiogram.types import InlineKeyboardMarkup, LinkPreviewOptions, Update
-from sqlalchemy import select
+from aiogram.exceptions import (
+    TelegramAPIError,
+    TelegramBadRequest,
+    TelegramForbiddenError,
+    TelegramRetryAfter,
+)
+from aiogram.types import InlineKeyboardMarkup, LinkPreviewOptions, Message, Update
+from sqlalchemy import func, select
 
 from app.calendar_sync import wake_sync
 from app.db import (
@@ -23,6 +30,22 @@ from app.rules import Section, UserRules
 from app.schedule import wake_schedule
 from app.security import authorized
 from app.time_display import timezone_label
+
+logger = logging.getLogger("lesha")
+
+
+async def newer_edit(session, owner, message_id, update_id):
+    return await session.scalar(
+        select(TelegramUpdate.update_id)
+        .where(
+            TelegramUpdate.owner_id == owner,
+            TelegramUpdate.sent_message_id == message_id,
+            TelegramUpdate.update_id > update_id,
+            TelegramUpdate.created_at > now() - timedelta(days=1),
+        )
+        .limit(1)
+    )
+
 
 TEXT = json.loads(Path(__file__).with_name("messages.json").read_text())
 LABEL = TEXT["labels"]
@@ -52,14 +75,56 @@ class TelegramUI:
     async def handle(self, update: Update):
         if not authorized(update, self.settings.owner_telegram_id):
             return
-        # Settings/action + outbox are committed atomically, before any Telegram request.
+        cb = update.callback_query
+        data = (cb.data or "") if cb else ""
+        tasks = data == "tasks" or data.startswith("tasks:")
+        catalogue = None
+        acknowledged = False
+        if tasks:
+            from app.task_menu import load
+
+            try:
+                async with asyncio.timeout(2):
+                    await self.bot.answer_callback_query(cb.id, cache_time=0, request_timeout=2)
+                acknowledged = True
+            except (TelegramAPIError, TimeoutError, OSError) as exc:
+                logger.warning(
+                    "tasks callback ack failed update=%d kind=%s",
+                    update.update_id,
+                    type(exc).__name__,
+                )
+            async with self.sessions() as session:
+                recorded = await session.get(TelegramUpdate, update.update_id)
+            if recorded:
+                await self.deliver(update.update_id)
+                return
+            catalogue = await load(self, data)
+        # The desired preference and its keyboard are committed together before the edit.
         async with self.sessions.begin() as session:
             await lock_owner(session, self.settings.owner_telegram_id)
             owner = await ensure_owner(session, self.settings.owner_telegram_id)
             saved = await session.get(TelegramUpdate, update.update_id)
             if saved is None:
-                response = await self.render(session, owner, update)
-                cb = update.callback_query
+                if tasks:
+                    from app.task_menu import render
+
+                    if await newer_edit(session, owner.id, cb.message.message_id, update.update_id):
+                        session.add(
+                            TelegramUpdate(
+                                update_id=update.update_id,
+                                owner_id=owner.id,
+                                status="completed",
+                                completed_at=now(),
+                                response_cipher=self.vault.seal_json({"superseded": True}),
+                            )
+                        )
+                        return
+                    owner.edit_calendar_id = owner.edit_expires_at = None
+                    response = await render(session, self, data, catalogue, cb.message.message_id)
+                    response["task_action"] = data.split(":")[1] if ":" in data else "open"
+                    response["task_ack"] = acknowledged
+                else:
+                    response = await self.render(session, owner, update)
                 response["chat_id"] = owner.id
                 response["edit_message_id"] = cb.message.message_id if cb else None
                 if cb and (cb.data or "").startswith("n:"):
@@ -74,11 +139,12 @@ class TelegramUI:
                         payload = self.vault.open_json(item.payload_cipher) if item else {}
                         if str(cb.message.message_id) not in payload.get("messages", {}):
                             response["edit_message_id"] = None
-                response["callback_id"] = cb.id if cb else None
+                response["callback_id"] = cb.id if cb and not acknowledged else None
                 saved = TelegramUpdate(
                     update_id=update.update_id,
                     owner_id=owner.id,
                     status="prepared",
+                    sent_message_id=response["edit_message_id"],
                     response_cipher=self.vault.seal_json(response),
                 )
                 session.add(saved)
@@ -112,10 +178,17 @@ class TelegramUI:
             saved = await session.get(TelegramUpdate, update_id, with_for_update=True)
             if saved.status == "completed":
                 return
+            message_id = response.get("edit_message_id")
+            if message_id:
+                # Serialise edits per Telegram message. A delayed retry cannot undo a newer view.
+                await session.execute(select(func.pg_advisory_xact_lock(109486, message_id)))
+                if await newer_edit(session, saved.owner_id, message_id, update_id):
+                    saved.status, saved.completed_at = "completed", now()
+                    return
             if response["callback_id"]:
                 try:
-                    await self.bot.answer_callback_query(response["callback_id"])
-                except TelegramBadRequest:
+                    await self.bot.answer_callback_query(response["callback_id"], request_timeout=2)
+                except (TelegramAPIError, TimeoutError, OSError):
                     pass
             markup = InlineKeyboardMarkup.model_validate(response["reply_markup"])
             kwargs = dict(
@@ -125,7 +198,6 @@ class TelegramUI:
                 parse_mode=response.get("parse_mode"),
                 link_preview_options=LinkPreviewOptions(is_disabled=True),
             )
-            message_id = response.get("edit_message_id")
             if response.get("dismiss"):
                 if message_id:
                     try:
@@ -142,10 +214,16 @@ class TelegramUI:
                             )
             elif message_id:
                 try:
-                    await self.bot.edit_message_text(message_id=message_id, **kwargs)
+                    edited = await self.bot.edit_message_text(message_id=message_id, **kwargs)
+                    if response.get("task_action"):
+                        response["task_edit"] = "edited"
+                        if isinstance(edited, Message):
+                            response["task_keyboard_confirmed"] = edited.reply_markup == markup
                 except TelegramBadRequest as exc:
                     if "message is not modified" not in str(exc).lower():
                         raise
+                    if response.get("task_action"):
+                        response["task_edit"] = "already_current"
             else:
                 message_id = (await self.bot.send_message(**kwargs)).message_id
             saved.sent_message_id = message_id
@@ -154,6 +232,15 @@ class TelegramUI:
 
                 await register_view(session, response["unread_id"], message_id, self.vault)
             saved.status, saved.completed_at = "completed", now()
+            if response.get("task_action"):
+                saved.response_cipher = self.vault.seal_json(response)
+                logger.info(
+                    "tasks menu delivered update=%d action=%s early_ack=%s edit=%s",
+                    update_id,
+                    response["task_action"],
+                    response["task_ack"],
+                    response.get("task_edit"),
+                )
 
     async def calendar(self, session, owner, identifier):
         try:
@@ -190,10 +277,6 @@ class TelegramUI:
             if self.settings.pending_enabled:
                 rows.append([button("мои заявки", "p:list:0")])
             return view(TEXT["menu"], rows)
-        if data == "tasks" or (data and data.startswith("tasks:")):
-            from app.task_menu import render as render_tasks
-
-            return await render_tasks(session, self, data)
         if data == "google":
             try:
                 url = await self.google.authorization_url(session)

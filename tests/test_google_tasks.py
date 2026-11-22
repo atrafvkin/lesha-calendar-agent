@@ -13,7 +13,7 @@ from app.google import TASK_SCOPES, TASK_WRITE_SCOPES, GoogleProblem
 from app.google_tasks import BASE, day_items, save_access, schedule_tasks
 from app.main import create_app
 from app.schedule_view import render_schedule
-from app.task_menu import render
+from app.task_menu import load, render
 from app.task_rollover import plan_night, roll_night
 
 DAY = date(2026, 11, 22)
@@ -126,16 +126,24 @@ async def test_selected_lists_and_partial_data(db):
 
 async def test_menu_selects_by_id_and_disables(db, monkeypatch):
     pipe = await setup_access(db, True)
-    ui = SimpleNamespace(google=pipe.events.google, vault=pipe.vault, settings=pipe.settings)
+    ui = SimpleNamespace(
+        google=pipe.events.google, vault=pipe.vault, settings=pipe.settings, sessions=pipe.sessions
+    )
     monkeypatch.setattr(
         "app.task_menu.task_lists", AsyncMock(return_value=[{"id": "selected", "title": "список"}])
     )
-    async with pipe.sessions.begin() as s:
-        first = await render(s, ui, "tasks")
-        remove = first["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
-        await render(s, ui, remove)
-        await render(s, ui, remove)
-        await render(s, ui, "tasks:disable")
+
+    async def click(data):
+        catalogue = await load(ui, data)
+        async with pipe.sessions.begin() as s:
+            return await render(s, ui, data, catalogue, 42)
+
+    first = await click("tasks")
+    remove = first["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+    await click(remove)
+    await click(remove)
+    await click("tasks:disable")
+    async with pipe.sessions() as s:
         row = await s.get(TaskAccess, (ui.settings.owner_telegram_id, "account"))
         assert pipe.vault.open_json(row.lists_cipher) == [] and not row.rollover_enabled
 

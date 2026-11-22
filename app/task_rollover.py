@@ -62,7 +62,7 @@ async def roll_night(pipe, job):
         selected = pipe.vault.open_json(row.lists_cipher)
         if not selected:
             return False
-        token = await access_token(row, pipe.events.google)
+    token = await access_token(row, pipe.events.google, pipe.sessions)
 
     # Read full pages before moving anything so mutation cannot invalidate a list cursor.
     retry = False
@@ -82,7 +82,7 @@ async def roll_night(pipe, job):
                 if not task.get("etag"):
                     retry = True
                     continue
-                # Hold the selection and lease while committing each conditional write/receipt.
+                # Authorize dispatch here. Google checks the etag after commit.
                 async with pipe.sessions.begin() as s:
                     conn = await s.get(GoogleConnection, owner_id, with_for_update=True)
                     owner = await s.get(Owner, owner_id)
@@ -102,35 +102,39 @@ async def roll_night(pipe, job):
                         return False
                     if list_id not in pipe.vault.open_json(current.lists_cipher):
                         break
-                    target = (
-                        BASE
-                        + "/lists/"
-                        + quote(list_id, safe="")
-                        + "/tasks/"
-                        + quote(task["id"], safe="")
+                target = (
+                    BASE
+                    + "/lists/"
+                    + quote(list_id, safe="")
+                    + "/tasks/"
+                    + quote(task["id"], safe="")
+                )
+                try:
+                    response = await client.patch(
+                        target,
+                        headers={"Authorization": "Bearer " + token, "If-Match": task["etag"]},
+                        json={"due": tomorrow.isoformat() + "T00:00:00.000Z"},
                     )
-                    try:
-                        response = await client.patch(
-                            target,
-                            headers={"Authorization": "Bearer " + token, "If-Match": task["etag"]},
-                            json={"due": tomorrow.isoformat() + "T00:00:00.000Z"},
-                        )
-                    except httpx.HTTPError:
-                        retry = True
-                        continue
-                    if response.status_code in (404, 410):
-                        continue
-                    if response.status_code != 200:
-                        retry = True
-                        continue
-                    content = response.json()
-                    if (
-                        content.get("id") != task["id"]
-                        or (content.get("due") or "")[:10] != tomorrow.isoformat()
-                        or content.get("status") != "needsAction"
-                    ):
-                        retry = True
-                        continue
+                except httpx.HTTPError:
+                    retry = True
+                    continue
+                if response.status_code in (404, 410):
+                    continue
+                if response.status_code != 200:
+                    retry = True
+                    continue
+                content = response.json()
+                if (
+                    content.get("id") != task["id"]
+                    or (content.get("due") or "")[:10] != tomorrow.isoformat()
+                    or content.get("status") != "needsAction"
+                ):
+                    retry = True
+                    continue
+                async with pipe.sessions.begin() as s:
+                    lease = await s.get(EventJob, job.id, with_for_update=True)
+                    if not lease or lease.lease_token != job.lease_token:
+                        return False
                     done.add((list_id, task["id"]))
                     cfg["done"] = sorted(done)
                     lease.payload_cipher = pipe.vault.seal_json(cfg)

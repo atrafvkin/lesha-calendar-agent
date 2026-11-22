@@ -57,6 +57,7 @@ class TaskAccess(Base):
     access_cipher: Mapped[str] = mapped_column(Text)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     lists_cipher: Mapped[str] = mapped_column(Text)
+    menu_cipher: Mapped[str | None] = mapped_column(Text)
     write_granted: Mapped[bool] = mapped_column(Boolean, default=False)
     rollover_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
 

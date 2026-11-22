@@ -29,6 +29,7 @@ async def save_access(session, google, conn, token, calendars, *, write=False):
             owner_id=conn.owner_id, account_id=primary, lists_cipher=google.vault.seal_json([])
         )
         session.add(row)
+    row.menu_cipher = None
     row.write_granted = row.rollover_enabled = write
     if refresh:
         row.refresh_cipher = google.vault.seal(refresh)
@@ -36,8 +37,11 @@ async def save_access(session, google, conn, token, calendars, *, write=False):
     row.expires_at = now() + timedelta(seconds=int(token.get("expires_in", 3600)))
 
 
-async def access_token(row, google):
-    if row.expires_at > now() + timedelta(seconds=60):
+async def access_token(row, google, sessions, *, force=False):
+    """row is a detached snapshot. Refresh outside SQL and replace only that grant."""
+    original = row.refresh_cipher
+
+    if not force and row.expires_at > now() + timedelta(seconds=60):
         return google.vault.open(row.access_cipher)
     try:
         async with google.oauth_client(
@@ -46,12 +50,28 @@ async def access_token(row, google):
             token = await client.refresh_token(
                 TOKEN_URL, refresh_token=google.vault.open(row.refresh_cipher)
             )
-    except Exception:
-        raise GoogleProblem("tasks_access") from None
-    row.access_cipher = google.vault.seal(token["access_token"])
-    if token.get("refresh_token"):
-        row.refresh_cipher = google.vault.seal(token["refresh_token"])
-    row.expires_at = now() + timedelta(seconds=int(token.get("expires_in", 3600)))
+    except Exception as exc:
+        if getattr(exc, "error", "") in ("invalid_grant", "invalid_scope", "unauthorized_client"):
+            raise GoogleProblem("tasks_access") from None
+        raise GoogleProblem("tasks_read") from None
+    scopes = TASK_WRITE_SCOPES if row.write_granted else TASK_SCOPES
+    if "scope" in token and not set(scopes).issubset(token["scope"].split()):
+        raise GoogleProblem("tasks_access")
+    async with sessions.begin() as session:
+        saved = await session.get(TaskAccess, (row.owner_id, row.account_id), with_for_update=True)
+        if (
+            not saved
+            or saved.refresh_cipher != original
+            or saved.write_granted != row.write_granted
+        ):
+            raise GoogleProblem("account_changed")
+        if saved.access_cipher != row.access_cipher:
+            return google.vault.open(saved.access_cipher)
+        saved.access_cipher = google.vault.seal(token["access_token"])
+        if token.get("refresh_token") and token["refresh_token"] != google.vault.open(original):
+            saved.refresh_cipher = google.vault.seal(token["refresh_token"])
+            row.refresh_cipher = saved.refresh_cipher
+        saved.expires_at = now() + timedelta(seconds=int(token.get("expires_in", 3600)))
     return token["access_token"]
 
 
@@ -62,9 +82,16 @@ async def pages(client, path, token, params):
             BASE + path, headers={"Authorization": "Bearer " + token}, params=params
         )
         if response.status_code != 200:
-            raise GoogleProblem(
-                "tasks_access" if response.status_code in (401, 403) else "tasks_read"
+            if response.status_code == 401:
+                raise GoogleProblem("unauthorized")
+            reasons = (
+                {err.get("reason") for err in response.json().get("error", {}).get("errors", [])}
+                if response.status_code == 403
+                else set()
             )
+            if reasons.intersection({"insufficientPermissions", "authError", "forbidden"}):
+                raise GoogleProblem("tasks_access")
+            raise GoogleProblem("tasks_read")
         data = response.json()
         result.extend(data.get("items", []))
         cursor = data.get("nextPageToken")
@@ -128,10 +155,10 @@ async def schedule_tasks(pipe, day, timezone):
             from app.task_rollover import plan_night
 
             await plan_night(session, row, day, timezone, pipe.vault)
-        try:
-            token = await access_token(row, pipe.events.google)
-        except GoogleProblem:
-            return [], True
+    try:
+        token = await access_token(row, pipe.events.google, pipe.sessions)
+    except GoogleProblem:
+        return [], True
     async with asyncio.timeout(10), httpx.AsyncClient(timeout=5) as client:
         results = await asyncio.gather(
             *(day_items(client, token, key, day) for key in selected), return_exceptions=True
