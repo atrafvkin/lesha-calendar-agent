@@ -15,3 +15,6 @@ runtime d2d8f2b, deployment2b6e4126: расписание отправлено �
 
 
 - часть b выпущена: source d1506ca7721d0a881cda54ffde9b5f2df74e6b4b, конечный deployment c1f3d3fc-ebaf-4c9e-a430-2ef5a4464c0d success, ci264passed. change_notifications_enabled=true; исходные notify=false всех календарей сохранены. живая проверка будущего теста через10дней: создание/перенос/отмена доставили102/103/104; все автоматически удалены, включая после повторного deploy. тест удалён по id+marker, настройки семи календарей совпали с baseline. подробности docs/final-part-b-report.md. owner/schedule/sync/voice/image/recurring включены. pdf/url ещё не реализованы и выключены. вся задача a–e продолжается.
+
+
+- часть c выпущена: source191d711a6309a673f2c3b419b6ac26ad23c81782, deployment58af69b8-0c1a-436b-9f85-2ae10ac07933 success, ci282passed. pdf_enabled=true подтверждён runtime, временных pdf0. настоящие api-пробы text/scan/multiple/injection прошли,15 703токена суммарно. сквозная живая отправка pdf от владельца не выполнялась из-за ограничения telegram-инструмента; есть интеграционные тесты и отдельный настоящий api. подробности docs/final-part-c-report.md. расписание101 сохранено, oauth/webhook/preferences проверены, активных заявок0. url ещё выключен и не реализован; частьd и итоговаяe продолжаются.
