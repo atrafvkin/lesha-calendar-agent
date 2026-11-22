@@ -97,21 +97,35 @@ class TelegramUI:
                     saved.status = "uncertain"
                     return
                 saved.status = "sending"
-        if response["callback_id"]:
-            try:
-                await self.bot.answer_callback_query(response["callback_id"])
-            except TelegramBadRequest:
-                pass
-        markup = InlineKeyboardMarkup.model_validate(response["reply_markup"])
-        kwargs = dict(
-            chat_id=response["chat_id"],
-            text=response["text"],
-            reply_markup=markup,
-            parse_mode=response.get("parse_mode"),
-            link_preview_options=LinkPreviewOptions(is_disabled=True),
-        )
-        message_id = response.get("edit_message_id")
         try:
+            await self.deliver_locked(update_id, response)
+        except (TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter):
+            async with self.sessions.begin() as session:
+                saved = await session.get(TelegramUpdate, update_id, with_for_update=True)
+                if saved.status == "sending":
+                    saved.status = "prepared"
+            raise
+
+    async def deliver_locked(self, update_id, response):
+        # Serialize duplicate edits as well as sends, without reapplying the action.
+        async with self.sessions.begin() as session:
+            saved = await session.get(TelegramUpdate, update_id, with_for_update=True)
+            if saved.status == "completed":
+                return
+            if response["callback_id"]:
+                try:
+                    await self.bot.answer_callback_query(response["callback_id"])
+                except TelegramBadRequest:
+                    pass
+            markup = InlineKeyboardMarkup.model_validate(response["reply_markup"])
+            kwargs = dict(
+                chat_id=response["chat_id"],
+                text=response["text"],
+                reply_markup=markup,
+                parse_mode=response.get("parse_mode"),
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
+            )
+            message_id = response.get("edit_message_id")
             if response.get("dismiss"):
                 if message_id:
                     try:
@@ -134,14 +148,6 @@ class TelegramUI:
                         raise
             else:
                 message_id = (await self.bot.send_message(**kwargs)).message_id
-        except (TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter):
-            async with self.sessions.begin() as session:
-                saved = await session.get(TelegramUpdate, update_id, with_for_update=True)
-                if saved.status == "sending":
-                    saved.status = "prepared"
-            raise
-        async with self.sessions.begin() as session:
-            saved = await session.get(TelegramUpdate, update_id, with_for_update=True)
             saved.sent_message_id = message_id
             if response.get("unread_id") and message_id:
                 from app.unread import register_view

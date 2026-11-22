@@ -115,3 +115,72 @@ def test_diff_shows_changed_tail_and_fits_html_limit():
     )
     assert "старое" in text and "новое" in text
     assert "RRULE" not in text and "еженедельно" in text and len(text) < 4096
+
+
+async def test_inbox_does_not_overwrite_schedule_and_ack_is_idempotent(db):
+    from app.db import ScheduleState, TelegramUpdate
+    from app.telegram_ui import TelegramUI
+    from tests.test_persistence import bot
+    from tests.test_security import incoming
+
+    sessions, google, vault, settings = db
+    transport = bot()
+    transport.delete_message = AsyncMock()
+    async with sessions.begin() as s:
+        s.add(ScheduleState(owner_id=1234, payload_cipher=vault.seal_json(dict(message_id=10))))
+        s.add(
+            UnreadItem(
+                id="a",
+                owner_id=1234,
+                kind="changes",
+                payload_cipher=vault.seal_json(
+                    dict(
+                        title="пример",
+                        changes={
+                            "a": dict(before=None, after=projection(event()), calendar="личный")
+                        },
+                        messages={"50": "visible"},
+                    )
+                ),
+            )
+        )
+    ui = TelegramUI(settings, sessions, google, vault, transport)
+    await ui.handle(incoming(callback="n:list:0"))
+    transport.send_message.assert_awaited_once()
+    transport.edit_message_text.assert_not_awaited()
+    show = incoming(uid=2, callback="n:show:a")
+    await ui.handle(show)
+    assert transport.send_message.await_count == 2
+    assert transport.send_message.call_args.kwargs["parse_mode"] == "HTML"
+    async with sessions() as s:
+        assert (await s.get(TelegramUpdate, 2)).status == "completed"
+        assert "42" in vault.open_json((await s.get(UnreadItem, "a")).payload_cipher)["messages"]
+    ack = incoming(uid=3, callback="n:ack:a").model_copy(deep=True)
+    ack.callback_query.message.message_id = 50
+    await ui.handle(ack)
+    await ui.handle(ack)
+    transport.delete_message.assert_awaited_once()
+    async with sessions() as s:
+        assert (await s.get(UnreadItem, "a")).read_at is not None
+
+
+async def test_unknown_new_list_delivery_is_not_duplicated(db):
+    import pytest
+
+    from app.db import ScheduleState, TelegramUpdate
+    from app.telegram_ui import TelegramUI
+    from tests.test_persistence import bot
+    from tests.test_security import incoming
+
+    sessions, google, vault, settings = db
+    transport = bot()
+    transport.send_message.side_effect = TimeoutError()
+    async with sessions.begin() as s:
+        s.add(ScheduleState(owner_id=1234, payload_cipher=vault.seal_json(dict(message_id=10))))
+    ui = TelegramUI(settings, sessions, google, vault, transport)
+    with pytest.raises(TimeoutError):
+        await ui.handle(incoming(callback="n:list:0"))
+    await ui.handle(incoming(callback="n:list:0"))
+    transport.send_message.assert_awaited_once()
+    async with sessions() as s:
+        assert (await s.get(TelegramUpdate, 1)).status == "uncertain"

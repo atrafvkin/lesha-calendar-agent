@@ -106,11 +106,13 @@ async def archive(pipe, timezone, day, cutoff):
     async with pipe.sessions.begin() as s:
         await lock_owner(s, pipe.settings.owner_telegram_id)
         rows = await s.scalars(
-            select(UnreadItem).where(
+            select(UnreadItem)
+            .where(
                 UnreadItem.owner_id == pipe.settings.owner_telegram_id,
                 UnreadItem.read_at.is_(None),
                 UnreadItem.created_at <= cutoff,
             )
+            .with_for_update()
         )
         for row in rows:
             if row.created_at.astimezone(ZoneInfo(timezone)).date().isoformat() < day:
