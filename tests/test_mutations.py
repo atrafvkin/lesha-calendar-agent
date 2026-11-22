@@ -249,3 +249,26 @@ async def test_serialized_writes_wait_for_owner_lock(db, proposal):
         )
     await settle(h)
     assert h.events.insert_calls == 1
+
+
+async def test_plain_edit_time_does_not_call_model(proposal):
+    from types import SimpleNamespace
+
+    from app.event_patch import propose
+
+    parser = SimpleNamespace(_request=AsyncMock())
+    proposal.update(date="2035-11-21", start_time="13:00", end_time="14:30")
+    parsed, fields, usage = await propose(
+        parser,
+        proposal,
+        "15:30",
+        dict(
+            timezone_snapshot="Europe/Moscow",
+            received_at="2026-11-22T09:00:00+03:00",
+            reference_at="2026-11-22T09:00:00+03:00",
+        ),
+        [],
+    )
+    assert parsed["start_time"] == "15:30" and parsed["duration_minutes"] == 90
+    assert fields == ["time"] and usage["total_tokens"] == 0
+    parser._request.assert_not_awaited()

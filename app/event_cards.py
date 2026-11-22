@@ -218,6 +218,7 @@ def card(request, payload):
         "awaiting",
         "ready",
         "checking",
+        "waiting_write",
         "conflict",
         "writing",
         "uncertain",

@@ -123,7 +123,32 @@ class EventPipeline:
                     if custom
                     else dict(text=TEXT["events"][p["template"]])
                 )
+                if custom:
+                    async with self.sessions.begin() as session:
+                        saved = await session.get(EventJob, job.id, with_for_update=True)
+                        state = self.vault.open_json(saved.payload_cipher)
+                        if saved.lease_token != job.lease_token or state.get("delivery") in (
+                            "sending",
+                            "sent",
+                        ):
+                            return False
+                        state["delivery"] = "sending"
+                        saved.payload_cipher = self.vault.seal_json(state)
                 sent = await self.bot.send_message(chat_id=p["owner_id"], **options)
+                if custom:
+                    from app.db import TelegramUpdate
+
+                    async with self.sessions.begin() as session:
+                        saved = await session.get(EventJob, job.id, with_for_update=True)
+                        state = self.vault.open_json(saved.payload_cipher)
+                        state["delivery"] = "sent"
+                        saved.payload_cipher = self.vault.seal_json(state)
+                        recorded = await session.get(
+                            TelegramUpdate, int(job.id.split(":")[1]), with_for_update=True
+                        )
+                        data = self.vault.open_json(recorded.response_cipher)
+                        data["selector"]["choice_message_id"] = sent.message_id
+                        recorded.response_cipher = self.vault.seal_json(data)
                 if job.request_id:
 
                     async def saved_notice(s, row, data):
@@ -161,7 +186,7 @@ class EventPipeline:
                 return await self.parse_patch(job, req, p)
             if req.status == "parsing":
                 return await self.parse(job, req, p)
-            if req.status in ("checking", "writing", "uncertain"):
+            if req.status in ("checking", "writing", "uncertain", "waiting_write"):
                 return await self.check_write(job, req, p)
             return False
         except (ParseProblem, GoogleProblem, NeedsField, ValueError, KeyError) as exc:
@@ -324,6 +349,8 @@ class EventPipeline:
             if not await write_lock(session, req.owner_id):
                 return now() + timedelta(seconds=2)
             if await other_unknown_write(session, req):
+                if req.status != "waiting_write":
+                    await self.transition(job, "waiting_write")
                 return now() + timedelta(seconds=10)
             return await self.checked_write(job, req, p)
 

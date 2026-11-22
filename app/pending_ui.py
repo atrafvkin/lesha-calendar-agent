@@ -111,6 +111,13 @@ async def render(session, owner, data, vault, settings):
                     reply_markup={"inline_keyboard": []},
                     dismiss=True,
                 )
+            if selection.get("choice_message_id"):
+                remember(
+                    payload,
+                    selection["choice_message_id"],
+                    "question",
+                    selection["context"]["received_at"],
+                )
             selection["consumed"] = True
             recorded.response_cipher = vault.seal_json({"selector": selection})
             req.revision += 1
