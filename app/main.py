@@ -8,7 +8,7 @@ from pathlib import Path
 from aiogram import Bot
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.types import BotCommand, Update
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import ValidationError
 from sqlalchemy import select, text
@@ -31,6 +31,10 @@ from app.telegram_ui import TEXT, TelegramUI
 from app.voice import clean_orphan_audio
 
 logger = logging.getLogger("lesha")
+
+# Search Console issued this public ownership file for the OAuth home page only.
+OAUTH_HOME_HOST = "lesha-calendar-agent-production.up.railway.app"
+GOOGLE_OWNERSHIP_FILE = "googled81332e4a244aca0.html"
 
 
 async def configure_telegram(bot, settings):
@@ -166,6 +170,14 @@ def create_app(settings=None, bot_override=None):
     @app.get("/privacy")
     async def privacy():
         return public_page("privacy.html")
+
+    if settings.public_base_url == f"https://{OAUTH_HOME_HOST}":
+
+        @app.get(f"/{GOOGLE_OWNERSHIP_FILE}")
+        async def google_site_verification(request: Request):
+            if request.url.hostname != OAUTH_HOME_HOST:
+                raise HTTPException(status_code=404)
+            return HTMLResponse(f"google-site-verification: {GOOGLE_OWNERSHIP_FILE}")
 
     @app.middleware("http")
     async def safe_errors(request, call_next):

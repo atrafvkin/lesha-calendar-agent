@@ -60,3 +60,20 @@ async def test_webhook_secret_and_minimal_health(settings):
         assert (await c.get("/health")).json() == {"status": "ok"}
         assert (await c.get("/ready")).status_code == 503
         assert (await c.get("/docs")).status_code == 404
+
+
+async def test_proof_of_site_ownership_is_limited_to_the_oauth_homepage(settings):
+    homepage = "https://lesha-calendar-agent-production.up.railway.app"
+    family = "https://family-calendar-agent-production-61d6d0f7.up.railway.app"
+    filename = "googled81332e4a244aca0.html"
+    for origin in (homepage, family):
+        settings.public_base_url = origin
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(settings))) as c:
+            home_response = await c.get(f"{homepage}/{filename}")
+            if origin == homepage:
+                assert home_response.status_code == 200
+                assert home_response.text == f"google-site-verification: {filename}"
+            else:
+                assert home_response.status_code == 404
+            assert (await c.get(f"{family}/{filename}")).status_code == 404
+            assert (await c.get(f"{origin}/google-other.html")).status_code == 404
