@@ -1,4 +1,5 @@
 from copy import deepcopy
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import select
@@ -14,6 +15,16 @@ from tests.test_images import image_update
 from tests.test_recurring_flow import recurring_setup
 from tests.test_security import incoming
 from tests.test_voice_flow import voice_setup, voice_update
+
+
+@pytest.fixture
+def before_november_23(monkeypatch):
+    def clock():
+        return datetime(2026, 11, 20, 9, tzinfo=UTC)
+
+    monkeypatch.setattr("app.event_flow.now", clock)
+    monkeypatch.setattr("app.event_images_inbox.now", clock)
+    return clock
 
 
 @pytest.mark.parametrize(
@@ -49,7 +60,9 @@ def test_relative_uses_answer_reference(proposal):
 
 
 @pytest.mark.parametrize("source", ["text", "image", "voice", "series"])
-async def test_partial_then_full_restart_same_card_no_extra_gpt(db, proposal, source):
+async def test_partial_then_full_restart_same_card_no_extra_gpt(
+    db, proposal, source, before_november_23
+):
     proposal.update(date=None, date_precision="unknown", start_time=None, exact_start=False)
     factory = {
         "text": setup,
@@ -58,6 +71,7 @@ async def test_partial_then_full_restart_same_card_no_extra_gpt(db, proposal, so
         "series": recurring_setup,
     }[source]
     h = await factory(db, proposal)
+    h.pipeline.clock = before_november_23
     proposal.update(date=None, date_precision="unknown", start_time=None, exact_start=False)
     if proposal.get("recurrence"):
         proposal["recurrence"]["start_mode"] = "not_before"
@@ -173,8 +187,9 @@ def test_yearless_series_cannot_use_nearest_start(proposal):
     assert problem.value.field == "date"
 
 
-async def test_complex_answer_cannot_supply_an_unstated_year(db, proposal):
+async def test_complex_answer_cannot_supply_an_unstated_year(db, proposal, before_november_23):
     h = await setup(db, proposal)
+    h.pipeline.clock = before_november_23
     proposal.update(date=None, date_precision="unknown")
     await h.flow.accept(incoming(text="встреча без даты"))
     await drain(h)

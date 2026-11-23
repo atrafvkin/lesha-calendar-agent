@@ -237,6 +237,7 @@ async def test_menu_calendar_controls_and_description_survive_new_handler(db):
         "google",
         "calendars",
         "tasks",
+        "times",
         "timezone",
         "status",
     }
