@@ -13,7 +13,7 @@
   `uv run python scripts/check_migrations.py` проверяет повторяемость миграций.
   github actions использует postgres18, миграции и docker.
 - ветка текущего выпуска `codex/calendar-production-flow`; новые ветки с `codex/`.
-  до подключения семейного выпуска старый сервис закреплён на commit. после перехода оба сервиса отслеживают проверенную ветку production/family.
+  оба сервиса отслеживают codex/calendar-production-flow без закреплённого commit. в обоих включён railway wait for ci. отдельная проверка github на main сверяет реально запущенные версии.
   перед variables/deploy проверить source pin, затем ci, migration, deployment,
   `/health`/`/ready`, реальный worker/google/webhook/настройки. build не равен приёмке.
 - только owner id + private chat для каждого update, включая callbacks и новые источники.

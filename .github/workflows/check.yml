@@ -1,5 +1,8 @@
 name: checks
-on: [push, pull_request]
+on:
+  push:
+    branches: [codex/calendar-production-flow, 'codex/**', main]
+  pull_request:
 permissions:
   contents: read
 jobs:
@@ -30,32 +33,3 @@ jobs:
         run: uv run python scripts/check_migrations.py
       - name: production image
         run: docker build -t lesha-calendar-agent:test .
-
-  publish-family:
-    needs: verify
-    if: github.ref == 'refs/heads/codex/calendar-production-flow' && github.event_name == 'push' && vars.FAMILY_RELEASE_ENABLED == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    concurrency:
-      group: family-production
-      cancel-in-progress: false
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: publish exact tested revision to both Railway sources
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch origin codex/calendar-production-flow
-          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-          git push origin "$GITHUB_SHA:refs/heads/production/family"
-      - name: verify both live services
-        env:
-          FIRST_ORIGIN: ${{ vars.FAMILY_FIRST_ORIGIN }}
-          SECOND_ORIGIN: ${{ vars.FAMILY_SECOND_ORIGIN }}
-          FIRST_USERNAME: ${{ vars.FAMILY_FIRST_USERNAME }}
-          SECOND_USERNAME: ${{ vars.FAMILY_SECOND_USERNAME }}
-        run: python scripts/verify_family_release.py "$GITHUB_SHA"

@@ -1,0 +1,26 @@
+name: family production acceptance
+on:
+  workflow_run:
+    workflows: [checks]
+    branches: [codex/calendar-production-flow]
+    types: [completed]
+permissions:
+  contents: read
+jobs:
+  verify-both:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - name: verify both running revisions and bot identities
+        env:
+          RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+          FIRST_ORIGIN: ${{ vars.FAMILY_FIRST_ORIGIN }}
+          SECOND_ORIGIN: ${{ vars.FAMILY_SECOND_ORIGIN }}
+          FIRST_USERNAME: ${{ vars.FAMILY_FIRST_USERNAME }}
+          SECOND_USERNAME: ${{ vars.FAMILY_SECOND_USERNAME }}
+        run: python scripts/verify_family_release.py "$RELEASE_SHA"
