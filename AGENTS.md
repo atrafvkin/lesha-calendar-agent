@@ -4,7 +4,7 @@
 - актуальные требования: `docs/product-spec.md`; архитектура: `docs/architecture.md`;
   решения: `docs/decisions.md`; текущая приёмка и source: `docs/calendar-flow-release-report.md`.
   отчёты этапов1–4b исторические, не переопределяют текущую конфигурацию.
-- python3.12/uv/fastapi/aiogram/postgres, один существующий railway app service.
+- python3.12/uv/fastapi/aiogram/postgres, отдельный railway app service и postgres для каждого бота.
   не вводить отдельные сервисы/базы без существенной необходимости.
 - тексты и кнопки в `app/messages.json`, правила в `app/rules.py`, настройки в postgres.
   defaults никогда не перезаписывают сохранённое при старте.
@@ -13,7 +13,7 @@
   `uv run python scripts/check_migrations.py` проверяет повторяемость миграций.
   github actions использует postgres18, миграции и docker.
 - ветка текущего выпуска `codex/calendar-production-flow`; новые ветки с `codex/`.
-  railway закреплён на точный commit: push сам по себе не обновляет production.
+  до подключения семейного выпуска старый сервис закреплён на commit. после перехода оба сервиса отслеживают проверенную ветку production/family.
   перед variables/deploy проверить source pin, затем ci, migration, deployment,
   `/health`/`/ready`, реальный worker/google/webhook/настройки. build не равен приёмке.
 - только owner id + private chat для каждого update, включая callbacks и новые источники.
@@ -64,3 +64,6 @@
   несколько ready, один выбранный диалог. новая версия старый таймер не наследует.
 - мутации только bot-created event, свежий etag и явный save; series scope явно. unknown
   сверять по прежнему id/marker, move этапно; новый insert не заменяет неизвестную правку.
+
+## семейный выпуск
+любая будущая доработка календарного агента завершается только после проверки и выпуска одной версии на оба telegram-бота. общий код и одна рабочая ветка. различия задаются профилем, независимыми переменными и настройками в собственной базе. идентичность токена проверяется до регистрации webhook. изменения поведения проверить в обоих профилях. штатный финальный процесс после настройки двух сервисов описан в docs/family-release.md.

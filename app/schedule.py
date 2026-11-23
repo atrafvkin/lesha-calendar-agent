@@ -34,12 +34,14 @@ async def wake_schedule(session, settings):
         job.status = "pending"
 
 
-def next_schedule_tick(stamp, timezone, sync=True):
+def next_schedule_tick(stamp, timezone, sync=True, morning_time="07:00"):
     local = stamp.astimezone(ZoneInfo(timezone))
     midnight = datetime.combine(local.date() + timedelta(days=1), time.min, local.tzinfo)
-    morning = datetime.combine(local.date(), time(7), local.tzinfo)
+    morning = datetime.combine(local.date(), time.fromisoformat(morning_time), local.tzinfo)
     if morning <= local:
-        morning = datetime.combine(local.date() + timedelta(days=1), time(7), local.tzinfo)
+        morning = datetime.combine(
+            local.date() + timedelta(days=1), time.fromisoformat(morning_time), local.tzinfo
+        )
     return min(
         stamp + timedelta(seconds=60 if sync else 3600),
         midnight.astimezone(UTC),
@@ -198,8 +200,13 @@ class Schedule:
         timezone = owner.timezone
         local = stamp.astimezone(ZoneInfo(timezone))
         day = local.date().isoformat()
-        morning_due = local.hour >= 7 and state.get("morning_date") != day
-        next_tick = next_schedule_tick(stamp, timezone, p.settings.calendar_sync_enabled)
+        morning_due = (
+            local.time() >= time.fromisoformat(owner.morning_time)
+            and state.get("morning_date") != day
+        )
+        next_tick = next_schedule_tick(
+            stamp, timezone, p.settings.calendar_sync_enabled, owner.morning_time
+        )
 
         async def tasks_today():
             try:
@@ -224,8 +231,31 @@ class Schedule:
             return False
         # A commentary about old conflicts is removed when the source projection changes.
         note = (analysis or {}).get("note", "") if overlap_pairs(events) and not unavailable else ""
+        section_titles = dict(SECTIONS)
+        if not p.settings.profile.show_empty_sections:
+            async with p.sessions() as s:
+                configured = set(
+                    await s.scalars(
+                        select(Calendar.section).where(
+                            Calendar.owner_id == owner.id, Calendar.available.is_(True)
+                        )
+                    )
+                )
+            section_titles["olya"] = p.settings.profile.other_section
+            section_titles = {
+                key: label
+                for key, label in section_titles.items()
+                if key == "mine" or key in configured
+            }
         rendered = render_schedule(
-            local.date(), timezone, events, unavailable, note, titles, tasks_unavailable
+            local.date(),
+            timezone,
+            events,
+            unavailable,
+            note,
+            titles,
+            tasks_unavailable,
+            section_titles,
         )
         from app import unread
 

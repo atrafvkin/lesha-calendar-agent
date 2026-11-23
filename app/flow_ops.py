@@ -54,7 +54,7 @@ async def main(action):
                         cal.section in ("mine", "olya", "household")
                         and cal.id != settings.test_calendar_id
                     )
-                await ensure_default_calendar(session, owner)
+                await ensure_default_calendar(session, owner, settings.profile)
                 await wake_sync(session, settings)
                 await wake_schedule(session, settings)
             await session.flush()

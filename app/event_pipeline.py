@@ -378,12 +378,12 @@ class EventPipeline:
         async with self.sessions.begin() as session:
             await lock_owner(session, req.owner_id)
             owner = await session.get(Owner, req.owner_id)
-            await ensure_default_calendar(session, owner)
+            await ensure_default_calendar(session, owner, self.settings.profile)
             default_id = owner.default_calendar_id
         try:
             calendar_problem = None
             try:
-                choose_calendar(p["parsed"], p, writable, default_id)
+                choose_calendar(p["parsed"], p, writable, default_id, self.settings.profile)
             except NeedsField as exc:
                 calendar_problem = exc
             unresolved = p.get("visual_dates", {}).get("unresolved_dates", [])

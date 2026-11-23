@@ -14,10 +14,10 @@ from app.google import GoogleProblem
 from app.google_tasks import BASE, access_token, day_items
 
 
-async def plan_night(session, row, day, timezone, vault):
+async def plan_night(session, row, day, timezone, vault, rollover_time="23:55"):
     account_tag = hashlib.sha256((row.account_id + "\0" + timezone).encode()).hexdigest()[:20]
     job_id = f"tasks:{row.owner_id}:{day}:{account_tag}"
-    at = datetime.combine(day, time(23, 55), ZoneInfo(timezone))
+    at = datetime.combine(day, time.fromisoformat(rollover_time), ZoneInfo(timezone))
     await session.execute(
         insert(EventJob)
         .values(
@@ -31,7 +31,13 @@ async def plan_night(session, row, day, timezone, vault):
                 {"account": row.account_id, "zone": timezone, "day": day.isoformat(), "done": []}
             ),
         )
-        .on_conflict_do_nothing()
+        .on_conflict_do_update(
+            index_elements=[EventJob.id],
+            set_={"run_at": at.astimezone(UTC)},
+            where=(EventJob.status == "pending")
+            & (EventJob.attempts == 0)
+            & (EventJob.run_at != at.astimezone(UTC)),
+        )
     )
 
 
@@ -41,8 +47,6 @@ async def roll_night(pipe, job):
     account, zone, day = cfg["account"], cfg["zone"], date.fromisoformat(cfg["day"])
     tomorrow = day + timedelta(days=1)
     local = pipe.clock().astimezone(ZoneInfo(zone))
-    if local < datetime.combine(day, time(23, 55), local.tzinfo):
-        return datetime.combine(day, time(23, 55), local.tzinfo)
     # A missed night can still move to today. Never backdate after a longer outage.
     if local.date() > tomorrow:
         return False
@@ -59,6 +63,9 @@ async def roll_night(pipe, job):
             or not row.rollover_enabled
         ):
             return False
+        at = datetime.combine(day, time.fromisoformat(owner.rollover_time), local.tzinfo)
+        if local < at:
+            return at
         selected = pipe.vault.open_json(row.lists_cipher)
         if not selected:
             return False

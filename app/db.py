@@ -29,6 +29,7 @@ class Owner(Base):
     timezone: Mapped[str] = mapped_column(String(80), default="Europe/Moscow")
     default_duration_minutes: Mapped[int] = mapped_column(Integer, default=60)
     morning_time: Mapped[str] = mapped_column(String(5), default="07:00")
+    rollover_time: Mapped[str] = mapped_column(String(5), server_default="23:55")
     conflict_policy: Mapped[str] = mapped_column(String(40), default="ask_before_create")
     active_request_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     default_calendar_id: Mapped[int | None] = mapped_column(Integer, nullable=True)

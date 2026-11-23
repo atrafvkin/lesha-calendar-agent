@@ -8,6 +8,20 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
     database_url: SecretStr
+    instance_profile: Literal["legacy", "personal"] = "legacy"
+    display_name: str | None = None
+    telegram_username: str = "lesha_calendar_agent_bot"
+
+    @property
+    def profile(self):
+        from app.profile import LEGACY, PERSONAL
+
+        return {"legacy": LEGACY, "personal": PERSONAL}[self.instance_profile]
+
+    @property
+    def bot_name(self):
+        return self.display_name or self.profile.name
+
     owner_telegram_id: int
     token_encryption_key: SecretStr
     webhook_secret: SecretStr
@@ -67,6 +81,17 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def database_is_postgres(self):
+        import re
+
+        if not re.fullmatch(r"[A-Za-z0-9_]{5,32}", self.telegram_username):
+            raise ValueError("invalid telegram username")
+        if (
+            self.instance_profile == "personal"
+            and self.telegram_username.lower() == "lesha_calendar_agent_bot"
+        ):
+            raise ValueError("personal instance requires a separate bot")
+        if self.display_name is not None and not 1 <= len(self.display_name.strip()) <= 64:
+            raise ValueError("invalid bot name")
         if not self.database_url.get_secret_value().startswith(
             ("postgres://", "postgresql://", "postgresql+psycopg://")
         ):

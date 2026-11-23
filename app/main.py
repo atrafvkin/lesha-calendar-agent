@@ -2,6 +2,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
 from datetime import timedelta
+from html import escape
 from pathlib import Path
 
 from aiogram import Bot
@@ -35,9 +36,11 @@ logger = logging.getLogger("lesha")
 async def configure_telegram(bot, settings):
     # Cosmetic Telegram changes have much stricter limits than webhook registration.
     # A restart must not spend those limits or make availability depend on them.
+    if (await bot.get_me()).username.casefold() != settings.telegram_username.casefold():
+        raise RuntimeError("bot identity differs from configured instance")
     try:
-        if (await bot.get_my_name()).name != TEXT["bot_name"]:
-            await bot.set_my_name(name=TEXT["bot_name"])
+        if (await bot.get_my_name()).name != settings.bot_name:
+            await bot.set_my_name(name=settings.bot_name)
     except TelegramRetryAfter:
         logger.warning("telegram name update deferred by rate limit")
     commands = [
@@ -80,9 +83,14 @@ def create_app(settings=None, bot_override=None):
         # Seed only missing owner. A deploy never resets saved preferences.
         async with sessions.begin() as session:
             from app.calendar_choice import ensure_default_calendar
+            from app.db import Owner
 
+            if await session.scalar(
+                select(Owner.id).where(Owner.id != settings.owner_telegram_id).limit(1)
+            ):
+                raise RuntimeError("database belongs to a different owner")
             owner = await ensure_owner(session, settings.owner_telegram_id)
-            await ensure_default_calendar(session, owner)
+            await ensure_default_calendar(session, owner, settings.profile)
             await wake_schedule(session, settings)
             await wake_sync(session, settings)
             if settings.schedule_enabled:
@@ -132,7 +140,10 @@ def create_app(settings=None, bot_override=None):
 
     def public_page(name):
         return HTMLResponse(
-            (Path(__file__).parent / "pages" / name).read_text(encoding="utf-8"),
+            (Path(__file__).parent / "pages" / name)
+            .read_text(encoding="utf-8")
+            .replace("{{bot_name}}", escape(settings.bot_name.lower()))
+            .replace("{{username}}", settings.telegram_username),
             headers={
                 "Referrer-Policy": "no-referrer",
                 "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
@@ -156,6 +167,11 @@ def create_app(settings=None, bot_override=None):
         except Exception as exc:
             logger.error("request failed: %s", type(exc).__name__)
             return JSONResponse({"status": "error"}, status_code=503)
+
+    @app.get("/version")
+    async def version():
+        revision = Path(__file__).with_name("REVISION")
+        return {"commit": revision.read_text().strip() if revision.is_file() else "development"}
 
     @app.get("/health")
     async def health():
@@ -204,7 +220,7 @@ def create_app(settings=None, bot_override=None):
         return HTMLResponse(
             '<!doctype html><html lang="ru"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width">'
-            "<title>календарь лёши</title><p>" + TEXT[key] + "</p></html>",
+            f"<title>{escape(settings.bot_name.lower())}</title><p>" + TEXT[key] + "</p></html>",
             status_code=code,
             headers={
                 "Cache-Control": "no-store",

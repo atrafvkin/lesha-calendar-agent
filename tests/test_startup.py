@@ -11,6 +11,7 @@ from app.telegram_ui import TEXT
 
 def configured_bot():
     return SimpleNamespace(
+        get_me=AsyncMock(return_value=SimpleNamespace(username="lesha_calendar_agent_bot")),
         get_my_name=AsyncMock(return_value=SimpleNamespace(name=TEXT["bot_name"])),
         get_my_commands=AsyncMock(
             return_value=[

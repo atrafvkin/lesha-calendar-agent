@@ -6,7 +6,7 @@ from urllib.parse import quote
 
 import httpx
 
-from app.db import GoogleConnection, TaskAccess, now
+from app.db import GoogleConnection, Owner, TaskAccess, now
 from app.google import TASK_SCOPES, TASK_WRITE_SCOPES, TOKEN_URL, GoogleProblem
 
 BASE = "https://tasks.googleapis.com/tasks/v1"
@@ -154,7 +154,8 @@ async def schedule_tasks(pipe, day, timezone):
         if row.rollover_enabled and row.write_granted:
             from app.task_rollover import plan_night
 
-            await plan_night(session, row, day, timezone, pipe.vault)
+            owner = await session.get(Owner, conn.owner_id)
+            await plan_night(session, row, day, timezone, pipe.vault, owner.rollover_time)
     try:
         token = await access_token(row, pipe.events.google, pipe.sessions)
     except GoogleProblem:

@@ -5,6 +5,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 UV_COMPILE_BYTECODE=1 PATH="/ap
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 COPY app ./app
+ARG RAILWAY_GIT_COMMIT_SHA
+RUN echo "${RAILWAY_GIT_COMMIT_SHA:-development}" > app/REVISION
 COPY migrations ./migrations
 COPY alembic.ini ./
 RUN useradd --uid 10001 --create-home appuser

@@ -121,7 +121,13 @@ class VoicePipeline:
                 if item["field"] == "calendar":
                     from app.calendar_choice import calendar_answer
 
-                    answer = calendar_answer(data["parsed"], text, data.get("calendars", []))
+                    answer = calendar_answer(
+                        data["parsed"],
+                        text,
+                        data.get("calendars", []),
+                        self.pipeline.settings.profile,
+                        data.get("default_calendar_id"),
+                    )
                 if answer:
                     if item["field"] != "date" or answer.get("date"):
                         clear_visual_answer(data, item["field"])

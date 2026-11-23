@@ -350,9 +350,31 @@ class TelegramUI:
             return await render(session, owner, data, self.vault, self.settings)
         if data == "menu":
             rows = menu()
+            rows.append([button("время расписания и задач", "times")])
             if self.settings.pending_enabled:
                 rows.append([button("мои заявки", "p:list:0")])
-            return view(TEXT["menu"], rows)
+            return view(TEXT["menu"].format(name=self.settings.bot_name.lower()), rows)
+        words = text.split()
+        clock_commands = {"/morning": "morning_time", "/rollover": "rollover_time"}
+        cmd = words[0].split("@")[0] if words else ""
+        if data == "times" or cmd in clock_commands:
+            if cmd in clock_commands:
+                from datetime import time
+
+                try:
+                    clock = time.fromisoformat(words[1])
+                    if len(words) != 2 or clock.strftime("%H:%M") != words[1]:
+                        raise ValueError
+                except (IndexError, ValueError):
+                    return view("введи время в формате чч:мм", [nav("times")])
+                setattr(owner, clock_commands[cmd], words[1])
+                await wake_schedule(session, self.settings)
+            return view(
+                f"утреннее расписание: {owner.morning_time}\n"
+                f"ночной перенос: {owner.rollover_time}\n"
+                "для изменения отправь /morning чч:мм или /rollover чч:мм",
+                [nav()],
+            )
         if data == "google":
             try:
                 url = await self.google.authorization_url(session)
@@ -461,9 +483,27 @@ class TelegramUI:
                     )
             page = int(data[5:]) if data.startswith("page:") and data[5:].isdigit() else 0
             return await self.calendar_list(session, owner, page)
+        if data and data.startswith("default:"):
+            cal = await self.calendar(session, owner, data[8:])
+            conn = await self.google.connection(session)
+            if (
+                not cal
+                or cal.account_id != conn.account_calendar_id
+                or cal.access_role not in ("writer", "owner")
+            ):
+                return view(TEXT["unavailable"])
+            owner.default_calendar_id = cal.id
+            if cal.section == "unconfigured":
+                cal.section, cal.busy = "mine", True
+            await wake_schedule(session, self.settings)
+            return self.calendar_card(cal, owner.default_calendar_id)
         if data and data.startswith("cal:"):
             cal = await self.calendar(session, owner, data[4:])
-            return self.calendar_card(cal) if cal else view(TEXT["unavailable"])
+            return (
+                self.calendar_card(cal, owner.default_calendar_id)
+                if cal
+                else view(TEXT["unavailable"])
+            )
         if data and data.startswith(("section:", "busy:", "notify:", "purpose:")):
             parts = data.split(":")
             cal = await self.calendar(session, owner, parts[1])
@@ -483,7 +523,7 @@ class TelegramUI:
                 return view(TEXT["invalid_button"])
             await wake_schedule(session, self.settings)
             await wake_sync(session, self.settings)
-            return self.calendar_card(cal)
+            return self.calendar_card(cal, owner.default_calendar_id)
         if not data and owner.edit_calendar_id and owner.edit_expires_at > now():
             cal = await self.calendar(session, owner, str(owner.edit_calendar_id))
             if not cal:
@@ -493,8 +533,11 @@ class TelegramUI:
                 return view(TEXT["purpose_invalid"], [nav("cal:" + str(cal.id))])
             cal.purpose = "" if text.strip() == "-" else text.strip()
             owner.edit_calendar_id, owner.edit_expires_at = None, None
-            return self.calendar_card(cal)
+            return self.calendar_card(cal, owner.default_calendar_id)
         return view(TEXT["invalid_button"] if data else TEXT["future"])
+
+    def section_labels(self):
+        return {**TEXT["sections"], "olya": self.settings.profile.other_section}
 
     async def calendar_list(self, session, owner, page=0):
         calendars = (
@@ -507,7 +550,7 @@ class TelegramUI:
         pages = max(1, math.ceil(len(calendars) / 8))
         page = max(0, min(page, pages - 1))
         rows = [
-            [button(f"{c.title[:40]} · {TEXT['sections'][c.section]}", f"cal:{c.id}")]
+            [button(f"{c.title[:40]} · {self.section_labels()[c.section]}", f"cal:{c.id}")]
             for c in calendars[page * 8 : (page + 1) * 8]
         ]
         paging = []
@@ -519,16 +562,34 @@ class TelegramUI:
             rows.append(paging)
         rows += [[button(LABEL["refresh"], "refresh")], nav()]
         return view(
-            TEXT["calendars"].format(page=page + 1, pages=pages) if calendars else TEXT["empty"],
+            (
+                TEXT["calendars"].format(page=page + 1, pages=pages)
+                + (
+                    "\nвыбери персональный календарь и нажми «выбрать по умолчанию»."
+                    if owner.default_calendar_id is None
+                    else ""
+                )
+            )
+            if calendars
+            else TEXT["empty"],
             rows,
         )
 
-    def calendar_card(self, cal):
+    def calendar_card(self, cal, default_id=None):
         rows = [
             [button(label, f"section:{cal.id}:{section}")]
-            for section, label in TEXT["sections"].items()
+            for section, label in self.section_labels().items()
             if section != "unconfigured"
         ]
+        if cal.access_role in ("owner", "writer"):
+            rows.append(
+                [
+                    button(
+                        "✓ по умолчанию" if default_id == cal.id else "выбрать по умолчанию",
+                        f"default:{cal.id}",
+                    )
+                ]
+            )
         rows += [
             [
                 button(
@@ -549,7 +610,7 @@ class TelegramUI:
             TEXT["calendar"].format(
                 title=cal.title[:500],
                 role=TEXT["roles"].get(cal.access_role, cal.access_role),
-                section=TEXT["sections"][cal.section],
+                section=self.section_labels()[cal.section],
                 busy=LABEL["yes" if cal.busy else "no"],
                 notify=LABEL["yes" if cal.notify_changes else "no"],
                 purpose=cal.purpose or LABEL["unset"],

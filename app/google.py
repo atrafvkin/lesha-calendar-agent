@@ -137,6 +137,11 @@ class GoogleService:
             conn.refresh_cipher = self.vault.seal(refresh)
         if not conn.refresh_cipher:
             raise GoogleProblem("missing_refresh_token")
+        if conn.account_calendar_id and conn.account_calendar_id != primary:
+            from app.db import Owner
+
+            owner = await session.get(Owner, conn.owner_id)
+            owner.default_calendar_id = None
         conn.account_calendar_id = primary
         conn.access_cipher = self.vault.seal(token["access_token"])
         conn.expires_at = now() + timedelta(seconds=int(token.get("expires_in", 3600)))
@@ -145,6 +150,12 @@ class GoogleService:
         conn.last_error = None
         conn.last_checked_at = now()
         await self.save_calendars(session, conn, calendars)
+        from app.calendar_choice import ensure_default_calendar
+        from app.db import Owner
+
+        await ensure_default_calendar(
+            session, await session.get(Owner, conn.owner_id), self.settings.profile
+        )
 
     async def access_token(self, session, force=False):
         conn = await self.connection(session)
@@ -241,8 +252,10 @@ class GoogleService:
                     owner_id=self.settings.owner_telegram_id,
                     account_id=conn.account_calendar_id,
                     google_id=item["id"],
-                    section="unconfigured",
-                    busy=False,
+                    section="mine"
+                    if item.get("primary") and not self.settings.profile.personal
+                    else "unconfigured",
+                    busy=bool(item.get("primary") and not self.settings.profile.personal),
                     notify_changes=False,
                     purpose="",
                 )

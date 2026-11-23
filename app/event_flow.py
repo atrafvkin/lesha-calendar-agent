@@ -269,7 +269,13 @@ class EventFlow:
                     else None
                 )
                 if p.get("parsed") and active.awaiting_field == "calendar":
-                    answer = calendar_answer(p["parsed"], text, p.get("calendars", []))
+                    answer = calendar_answer(
+                        p["parsed"],
+                        text,
+                        p.get("calendars", []),
+                        self.settings.profile,
+                        owner.default_calendar_id,
+                    )
                 if active.status == "awaiting":
                     remember_input(p, msg)
                     if answer and (active.awaiting_field != "date" or answer.get("date")):

@@ -80,12 +80,20 @@ def overlap_pairs(events):
 
 
 def render_schedule(
-    day, timezone, events, unavailable=(), note="", tasks=None, tasks_unavailable=False
+    day,
+    timezone,
+    events,
+    unavailable=(),
+    note="",
+    tasks=None,
+    tasks_unavailable=False,
+    sections=None,
 ):
+    sections = SECTIONS if sections is None else sections
     lines = [f"<b>сегодня, {date_label(day)}</b>"]
     left, right = day_bounds(day, timezone)
-    for section, title in SECTIONS.items():
-        lines.extend(["", f"<b>{title}</b>"])
+    for section, title in sections.items():
+        lines.extend(["", f"<b>{escape(title)}</b>"])
         rows = sorted(
             (e for e in events if e["section"] == section),
             key=lambda e: (e["start"], e["end"], e["title"]),
@@ -129,9 +137,9 @@ def render_schedule(
             "расписание не помещается в одно сообщение. "
             "открой календарь для полного списка."
         )
-        for section, title in SECTIONS.items():
+        for section, title in sections.items():
             count = sum(e["section"] == section for e in events)
-            result += f"\n\n<b>{title}</b>\nсобытий: {count}"
+            result += f"\n\n<b>{escape(title)}</b>\nсобытий: {count}"
             if section in unavailable:
                 result += "; часть данных недоступна"
         if tasks is not None:

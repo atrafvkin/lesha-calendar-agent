@@ -8,7 +8,7 @@ from secrets import token_hex
 
 import httpx
 
-from app.db import GoogleConnection, TaskAccess, now
+from app.db import GoogleConnection, Owner, TaskAccess, now
 from app.google import GoogleProblem
 from app.google_tasks import access_token, task_lists
 from app.schedule import wake_schedule
@@ -79,6 +79,8 @@ def set_selected(row, vault, list_id, enabled):
 async def render(session, ui, data, catalogue, message_id):
     from app.telegram_ui import LABEL, TEXT, button, nav, view
 
+    owner = await session.get(Owner, ui.settings.owner_telegram_id)
+    rollover_time = owner.rollover_time
     conn = await ui.google.connection(session)
     if not conn.account_calendar_id:
         return view(
@@ -106,11 +108,17 @@ async def render(session, ui, data, catalogue, message_id):
         label = LABEL["authorize_rollover"] if need_write else LABEL["authorize_tasks"]
         rows = [[{"text": label, "url": url}]]
         if not need_write:
-            rows.append([button(LABEL["enable_rollover"], "tasks:reconnect_write")])
+            rows.append(
+                [
+                    button(
+                        LABEL["enable_rollover"].format(time=rollover_time), "tasks:reconnect_write"
+                    )
+                ]
+            )
         text = (
             TEXT["task_auth_required"]
             if auth_error
-            else TEXT["task_write_link" if need_write else "task_link"]
+            else TEXT["task_write_link" if need_write else "task_link"].format(time=rollover_time)
         )
         return view(text, rows + [nav()])
     if data == "tasks:disable":
@@ -186,7 +194,7 @@ async def render(session, ui, data, catalogue, message_id):
     if pages:
         rows.append(pages)
     action = "disable" if row.rollover_enabled and row.write_granted else "enable"
-    rows.append([button(LABEL[action + "_rollover"], "tasks:" + action)])
+    rows.append([button(LABEL[action + "_rollover"].format(time=rollover_time), "tasks:" + action)])
     text = TEXT["task_choose"] if items else TEXT["task_empty"]
     text += "\n" + TEXT["task_selected"].format(count=sum(i["id"] in selected for i in items))
     if stale:
