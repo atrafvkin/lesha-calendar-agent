@@ -1,10 +1,12 @@
+import asyncio
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy import delete, select
 
 from app.calendar_choice import explicit_choice
-from app.db import Calendar, Owner
+from app.db import Calendar, Owner, bind_instance_owner
 from app.google import SCOPES
 from app.main import configure_telegram
 from app.profile import LEGACY, PERSONAL
@@ -32,8 +34,6 @@ async def test_personal_oauth_and_saved_default(db):
             {"refresh_token": "test", "access_token": "token", "scope": " ".join(SCOPES)},
             calendars,
         )
-        from sqlalchemy import select
-
         rows = {r.google_id: r for r in await s.scalars(select(Calendar))}
         owner = await s.get(Owner, settings.owner_telegram_id)
         assert owner.default_calendar_id == rows["mine"].id
@@ -54,6 +54,24 @@ async def test_wrong_bot_token_cannot_replace_webhook(settings):
         await configure_telegram(bot, settings)
     bot.set_webhook.assert_not_called()
     bot.set_my_name.assert_not_called()
+
+
+async def test_concurrent_first_start_binds_database_to_one_owner(db):
+    sessions, _, _, settings = db
+    async with sessions.begin() as s:
+        await s.execute(delete(Owner).where(Owner.id == settings.owner_telegram_id))
+
+    async def start(owner_id):
+        async with sessions.begin() as s:
+            return (await bind_instance_owner(s, owner_id)).id
+
+    results = await asyncio.gather(start(1234), start(5678), return_exceptions=True)
+    (winner,) = (result for result in results if isinstance(result, int))
+    (failure,) = (result for result in results if isinstance(result, RuntimeError))
+    assert "different owner" in str(failure)
+    assert await start(winner) == winner
+    async with sessions() as s:
+        assert (await s.scalars(select(Owner.id))).all() == [winner]
 
 
 def test_custom_morning_tick():

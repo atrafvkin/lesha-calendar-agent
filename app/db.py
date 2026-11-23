@@ -9,6 +9,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    select,
     text,
 )
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -182,6 +183,14 @@ async def ensure_owner(session, owner_id):
 
     await session.execute(insert(Owner).values(id=owner_id).on_conflict_do_nothing())
     return await session.get(Owner, owner_id)
+
+
+async def bind_instance_owner(session, owner_id):
+    # One database-wide startup lock. Private Telegram owner locks use positive IDs.
+    await session.execute(text("SELECT pg_advisory_xact_lock(-1)"))
+    if await session.scalar(select(Owner.id).where(Owner.id != owner_id).limit(1)):
+        raise RuntimeError("database belongs to a different owner")
+    return await ensure_owner(session, owner_id)
 
 
 class ScheduleState(Base):

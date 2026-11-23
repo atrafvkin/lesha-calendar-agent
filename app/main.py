@@ -15,7 +15,7 @@ from sqlalchemy import select, text
 
 from app.calendar_sync import wake_sync
 from app.config import Settings
-from app.db import EventRequest, ensure_owner, lock_owner, make_database, now
+from app.db import EventRequest, bind_instance_owner, lock_owner, make_database, now
 from app.event_flow import EventFlow
 from app.event_pipeline import EventPipeline
 from app.event_queue import Worker, enqueue
@@ -90,13 +90,8 @@ def create_app(settings=None, bot_override=None):
         # Seed only missing owner. A deploy never resets saved preferences.
         async with sessions.begin() as session:
             from app.calendar_choice import ensure_default_calendar
-            from app.db import Owner
 
-            if await session.scalar(
-                select(Owner.id).where(Owner.id != settings.owner_telegram_id).limit(1)
-            ):
-                raise RuntimeError("database belongs to a different owner")
-            owner = await ensure_owner(session, settings.owner_telegram_id)
+            owner = await bind_instance_owner(session, settings.owner_telegram_id)
             await ensure_default_calendar(session, owner, settings.profile)
             await wake_schedule(session, settings)
             await wake_sync(session, settings)
