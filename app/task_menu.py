@@ -7,9 +7,8 @@ from hashlib import sha256
 from secrets import token_hex
 
 import httpx
-from sqlalchemy import select
 
-from app.db import GoogleConnection, TaskAccess, TelegramUpdate, now
+from app.db import GoogleConnection, TaskAccess, now
 from app.google import GoogleProblem
 from app.google_tasks import access_token, task_lists
 from app.schedule import wake_schedule
@@ -151,24 +150,9 @@ async def render(session, ui, data, catalogue, message_id):
     if toggle:
         item = keys.get(parts[2]) if len(parts) in (4, 5) else None
         current = len(parts) == 5 and parts[-1] == generation
-        if len(parts) == 4 and item:
-            # Read only the last keyboard for this exact message when adopting a pre-upgrade button.
-            last = await session.scalar(
-                select(TelegramUpdate)
-                .where(
-                    TelegramUpdate.owner_id == conn.owner_id,
-                    TelegramUpdate.sent_message_id == message_id,
-                )
-                .order_by(TelegramUpdate.created_at.desc(), TelegramUpdate.update_id.desc())
-                .limit(1)
-            )
-            if last:
-                keyboard = (
-                    ui.vault.open_json(last.response_cipher)
-                    .get("reply_markup", {})
-                    .get("inline_keyboard", [])
-                )
-                current = any(b.get("callback_data") == data for group in keyboard for b in group)
+        # Unversioned buttons have no evidence of which preference revision was shown.
+        # Redraw them once without applying an action; the returned buttons are versioned.
+        before = len(ui.vault.open_json(row.lists_cipher))
         if not item or not current:
             stale = True
         elif set_selected(row, ui.vault, item["id"], parts[1] == "on"):
@@ -207,4 +191,14 @@ async def render(session, ui, data, catalogue, message_id):
     text += "\n" + TEXT["task_selected"].format(count=sum(i["id"] in selected for i in items))
     if stale:
         text = TEXT["task_stale"] + "\n" + text
-    return view(text, rows + [nav()])
+    response = view(text, rows + [nav()])
+    if toggle:
+        response["task_selection"] = {
+            "format": len(parts),
+            "list_found": item is not None,
+            "generation_match": current,
+            "before": before,
+            "after": len(selected),
+            "decision": "stale" if stale else "changed" if len(selected) != before else "unchanged",
+        }
+    return response

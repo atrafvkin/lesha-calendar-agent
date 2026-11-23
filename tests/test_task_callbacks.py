@@ -3,11 +3,15 @@ from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from aiogram import Bot
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import EditMessageText
+from aiogram.types import Message
 from sqlalchemy import func, select
 
 from app.db import TaskAccess, TelegramUpdate
 from app.google import TASK_WRITE_SCOPES, GoogleProblem
-from app.telegram_ui import TelegramUI
+from app.telegram_ui import TEXT, TelegramUI
 from tests.test_google_tasks import setup_access
 from tests.test_persistence import bot
 from tests.test_security import incoming
@@ -17,7 +21,23 @@ ITEMS = [{"id": "selected", "title": "мои задачи"}]
 
 def ui_for(db):
     sessions, google, vault, settings = db
-    return TelegramUI(settings, sessions, google, vault, bot())
+    transport = bot()
+    transport.edit_message_text.side_effect = echo
+    return TelegramUI(settings, sessions, google, vault, transport)
+
+
+def echo(*, chat_id, message_id, text, reply_markup, **kwargs):
+    # A real aiogram API response binds a bot to every nested model.
+    return Message.model_validate(
+        {
+            "message_id": message_id,
+            "date": 1,
+            "chat": {"id": chat_id, "type": "private"},
+            "text": text,
+            "reply_markup": reply_markup.model_dump(exclude_none=True),
+        },
+        context={"bot": Bot("12345:test")},
+    )
 
 
 def keyboard(ui):
@@ -68,7 +88,7 @@ async def test_toggle_replay_stale_restart_and_delayed_edit(db, monkeypatch):
     with pytest.raises(OSError):
         await ui.handle(incoming(2, callback=off))
     assert await selected(ui) == []
-    ui.bot.edit_message_text.side_effect = None
+    ui.bot.edit_message_text.side_effect = echo
     await ui.handle(incoming(2, callback=off))
     on = keyboard(ui)[0][0].callback_data
     assert on.startswith("tasks:on:") and keyboard(ui)[0][0].text.startswith("☐")
@@ -122,10 +142,14 @@ async def test_legacy_visible_button_upgrades_once(db, monkeypatch):
         response["reply_markup"]["inline_keyboard"][0][0]["callback_data"] = legacy
         old.response_cipher = ui.vault.seal_json(response)
     await ui.handle(incoming(2, callback=legacy))
-    assert await selected(ui) == []
-    await ui.handle(incoming(3, callback=keyboard(ui)[0][0].callback_data))
-    await ui.handle(incoming(4, callback=legacy))
     assert await selected(ui) == ["selected"]
+    assert TEXT["task_stale"] in ui.bot.edit_message_text.await_args.kwargs["text"]
+    upgraded = keyboard(ui)[0][0].callback_data
+    assert len(upgraded.split(":")) == 5
+    await ui.handle(incoming(3, callback=upgraded))
+    assert await selected(ui) == []
+    await ui.handle(incoming(4, callback=legacy))
+    assert await selected(ui) == []
 
 
 async def test_account_changed_during_read_discards_old_catalogue(db, monkeypatch):
@@ -144,3 +168,120 @@ async def test_account_changed_during_read_discards_old_catalogue(db, monkeypatc
     assert await selected(ui) == ["selected"]
     await ui.handle(incoming(2, callback="tasks"))
     assert urlsplit(keyboard(ui)[0][0].url).hostname == "accounts.google.com"
+
+
+async def test_empty_select_double_click_reopen_remove(db, monkeypatch):
+    await setup_access(db, True)
+    ui = ui_for(db)
+    async with ui.sessions.begin() as s:
+        row = await s.get(TaskAccess, (1234, "account"))
+        row.lists_cipher = ui.vault.seal_json([])
+    monkeypatch.setattr("app.task_menu.task_lists", AsyncMock(return_value=ITEMS))
+    await ui.handle(incoming(1, callback="tasks"))
+    on = keyboard(ui)[0][0].callback_data
+    assert keyboard(ui)[0][0].text == "☐ мои задачи"
+    assert "выбрано списков: 0" in ui.bot.edit_message_text.await_args.kwargs["text"]
+    await asyncio.gather(ui.handle(incoming(2, callback=on)), ui.handle(incoming(3, callback=on)))
+    assert await selected(ui) == ["selected"]
+    assert keyboard(ui)[0][0].text == "✅ мои задачи"
+    assert "выбрано списков: 1" in ui.bot.edit_message_text.await_args.kwargs["text"]
+    async with ui.sessions() as s:
+        receipts = [
+            ui.vault.open_json((await s.get(TelegramUpdate, i)).response_cipher) for i in (2, 3)
+        ]
+        changed = [d for d in receipts if d.get("task_selection", {}).get("decision") == "changed"]
+        assert len(changed) == 1
+        assert changed[0]["task_selection"] == {
+            "format": 5,
+            "list_found": True,
+            "generation_match": True,
+            "before": 0,
+            "after": 1,
+            "decision": "changed",
+        }
+    reopened = ui_for(db)
+    await reopened.handle(incoming(4, callback="tasks"))
+    assert keyboard(reopened)[0][0].text == "✅ мои задачи"
+    assert "выбрано списков: 1" in reopened.bot.edit_message_text.await_args.kwargs["text"]
+    await reopened.handle(incoming(5, callback=keyboard(reopened)[0][0].callback_data))
+    await reopened.handle(incoming(5, callback=on))
+    assert keyboard(reopened)[0][0].text == "☐ мои задачи" and await selected(reopened) == []
+    async with ui.sessions() as s:
+        row = await s.get(TaskAccess, (1234, "account"))
+        assert row.write_granted and row.rollover_enabled
+        receipt = ui.vault.open_json((await s.get(TelegramUpdate, 5)).response_cipher)
+        assert receipt["task_keyboard_confirmed"] is True
+
+
+@pytest.mark.parametrize("outcome", ["uneditable", "edit_mismatch", "network_unconfirmed"])
+async def test_failed_edit_recovers_once_after_restart(db, monkeypatch, outcome):
+    await setup_access(db, True)
+    ui = ui_for(db)
+    monkeypatch.setattr("app.task_menu.task_lists", AsyncMock(return_value=ITEMS))
+    await ui.handle(incoming(1, callback="tasks"))
+    update = incoming(2, callback=keyboard(ui)[0][0].callback_data)
+    ui.bot.edit_message_text.side_effect = OSError("lost")
+    with pytest.raises(OSError):
+        await ui.handle(update)
+    assert await selected(ui) == []
+    restarted = ui_for(db)
+    if outcome == "uneditable":
+        restarted.bot.edit_message_text.side_effect = TelegramBadRequest(
+            method=EditMessageText(text="menu"), message="Bad Request: message to edit not found"
+        )
+    elif outcome == "network_unconfirmed":
+        restarted.bot.edit_message_text.side_effect = OSError("lost")
+    else:
+
+        def mismatch(**kwargs):
+            return echo(**{**kwargs, "reply_markup": keyboard_markup})
+
+        keyboard_markup = ui.bot.edit_message_text.await_args_list[0].kwargs["reply_markup"]
+        restarted.bot.edit_message_text.side_effect = mismatch
+    await restarted.handle(update)
+    await restarted.handle(update)
+    restarted.bot.send_message.assert_awaited_once()
+    prompt = restarted.bot.send_message.await_args.kwargs
+    assert prompt["reply_markup"].inline_keyboard[0][0].callback_data == "tasks"
+    assert prompt["text"] == TEXT["task_recover"]
+    async with ui.sessions() as s:
+        receipt = await s.get(TelegramUpdate, 2)
+        d = ui.vault.open_json(receipt.response_cipher)
+        assert receipt.status == "completed" and d["task_edit"] == outcome
+        assert not d["task_keyboard_confirmed"] and d["recovery_message_id"] == 42
+    restarted.bot.edit_message_text.side_effect = echo
+    await restarted.handle(incoming(3, callback="tasks"))
+    assert keyboard(restarted)[0][0].text == "☐ мои задачи"
+
+
+async def test_slow_edit_cannot_overwrite_newer_selection(db, monkeypatch):
+    await setup_access(db, True)
+    ui = ui_for(db)
+    monkeypatch.setattr("app.task_menu.task_lists", AsyncMock(return_value=ITEMS))
+    await ui.handle(incoming(1, callback="tasks"))
+    off = keyboard(ui)[0][0].callback_data
+    entered, release = asyncio.Event(), asyncio.Event()
+    shown = []
+
+    async def delayed(**kwargs):
+        if not entered.is_set():
+            entered.set()
+            await release.wait()
+        shown.append(kwargs["text"])
+        return echo(**kwargs)
+
+    ui.bot.edit_message_text.side_effect = delayed
+    async with asyncio.timeout(10):
+        first = asyncio.create_task(ui.handle(incoming(2, callback=off)))
+        await entered.wait()
+        assert await selected(ui) == []
+        on = keyboard(ui)[0][0].callback_data
+        second = asyncio.create_task(ui.handle(incoming(3, callback=on)))
+        try:
+            while not await selected(ui):
+                await asyncio.sleep(0.01)
+        finally:
+            release.set()
+        await asyncio.gather(first, second)
+    assert "выбрано списков: 1" in shown[-1]
+    ui.bot.send_message.assert_not_awaited()

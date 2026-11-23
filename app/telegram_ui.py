@@ -9,7 +9,9 @@ from aiogram.exceptions import (
     TelegramAPIError,
     TelegramBadRequest,
     TelegramForbiddenError,
+    TelegramNetworkError,
     TelegramRetryAfter,
+    TelegramServerError,
 )
 from aiogram.types import InlineKeyboardMarkup, LinkPreviewOptions, Message, Update
 from sqlalchemy import func, select
@@ -53,6 +55,18 @@ LABEL = TEXT["labels"]
 
 def button(label, data):
     return {"text": label, "callback_data": data}
+
+
+def task_message_matches(message, markup, text, message_id):
+    # API responses attach a bot to nested aiogram objects. Compare their public wire fields.
+    return (
+        isinstance(message, Message)
+        and message.message_id == message_id
+        and message.text == text
+        and message.reply_markup is not None
+        and message.reply_markup.model_dump(exclude_none=True)
+        == markup.model_dump(exclude_none=True)
+    )
 
 
 def nav(back="menu"):
@@ -115,7 +129,16 @@ class TelegramUI:
                                 owner_id=owner.id,
                                 status="completed",
                                 completed_at=now(),
-                                response_cipher=self.vault.seal_json({"superseded": True}),
+                                response_cipher=self.vault.seal_json(
+                                    {
+                                        "superseded": True,
+                                        "task_action": data.split(":")[1]
+                                        if ":" in data
+                                        else "open",
+                                        "task_ack": acknowledged,
+                                        "task_edit": "superseded",
+                                    }
+                                ),
                             )
                         )
                         return
@@ -151,39 +174,73 @@ class TelegramUI:
         await self.deliver(update.update_id)
 
     async def deliver(self, update_id):
-        # New-message send intent commits before the network call. Unknown sends stop.
-        async with self.sessions.begin() as session:
-            saved = await session.get(TelegramUpdate, update_id, with_for_update=True)
-            if saved.status in ("completed", "uncertain"):
-                return
-            response = self.vault.open_json(saved.response_cipher)
-            new_message = not response.get("edit_message_id") and not response.get("dismiss")
-            if new_message:
-                if saved.status == "sending":
-                    saved.status = "uncertain"
-                    return
-                saved.status = "sending"
-        try:
-            await self.deliver_locked(update_id, response)
-        except (TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter):
+        # Only the caller that durably claimed a new send can issue it.
+        while True:
             async with self.sessions.begin() as session:
                 saved = await session.get(TelegramUpdate, update_id, with_for_update=True)
-                if saved.status == "sending":
-                    saved.status = "prepared"
-            raise
+                if saved.status in ("completed", "uncertain"):
+                    return
+                response = self.vault.open_json(saved.response_cipher)
+                sending = not response.get("edit_message_id") and not response.get("dismiss")
+                if sending:
+                    if saved.status == "sending":
+                        saved.status = "uncertain"
+                        return
+                    saved.status = "sending"
+            try:
+                if not await self.deliver_locked(update_id, sending):
+                    return
+            except (TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter):
+                async with self.sessions.begin() as session:
+                    saved = await session.get(TelegramUpdate, update_id, with_for_update=True)
+                    if sending and saved.status == "sending":
+                        saved.status = "prepared"
+                raise
+            except (TelegramNetworkError, TelegramServerError, TimeoutError, OSError):
+                # Retrying an edit is safe even if Telegram applied it before the connection broke.
+                if sending or not response.get("task_action"):
+                    raise
+                async with self.sessions.begin() as session:
+                    saved = await session.get(TelegramUpdate, update_id, with_for_update=True)
+                    current = self.vault.open_json(saved.response_cipher)
+                    if saved.status != "prepared" or current.get("task_recovery"):
+                        return
+                    repeated = current.get("task_edit") == "network_retry"
+                    if repeated:
+                        self.prepare_task_recovery(saved, current, "network_unconfirmed")
+                    else:
+                        current["task_edit"] = "network_retry"
+                        saved.response_cipher = self.vault.seal_json(current)
+                if not repeated:
+                    raise
 
-    async def deliver_locked(self, update_id, response):
-        # Serialize duplicate edits as well as sends, without reapplying the action.
+    def prepare_task_recovery(self, saved, response, reason):
+        # Offer a fresh read. Never resend a possibly stale checkbox or repeat the selection.
+        response["task_recovery"] = response["edit_message_id"]
+        response["edit_message_id"] = response["callback_id"] = None
+        response["task_edit"] = reason
+        response["task_keyboard_confirmed"] = False
+        response.update(view(TEXT["task_recover"], [[button(LABEL["tasks_refresh"], "tasks")]]))
+        saved.response_cipher = self.vault.seal_json(response)
+        saved.status = "prepared"
+
+    async def deliver_locked(self, update_id, sending):
         async with self.sessions.begin() as session:
             saved = await session.get(TelegramUpdate, update_id, with_for_update=True)
             if saved.status == "completed":
                 return
+            response = self.vault.open_json(saved.response_cipher)
             message_id = response.get("edit_message_id")
-            if message_id:
-                # Serialise edits per Telegram message. A delayed retry cannot undo a newer view.
-                await session.execute(select(func.pg_advisory_xact_lock(109486, message_id)))
-                if await newer_edit(session, saved.owner_id, message_id, update_id):
+            source = message_id or response.get("task_recovery")
+            if response.get("task_recovery") and not sending:
+                return True
+            if source:
+                await session.execute(select(func.pg_advisory_xact_lock(109486, source)))
+                if await newer_edit(session, saved.owner_id, source, update_id):
                     saved.status, saved.completed_at = "completed", now()
+                    if response.get("task_action"):
+                        response["task_edit"] = "superseded"
+                        saved.response_cipher = self.vault.seal_json(response)
                     return
             if response["callback_id"]:
                 try:
@@ -216,17 +273,36 @@ class TelegramUI:
                 try:
                     edited = await self.bot.edit_message_text(message_id=message_id, **kwargs)
                     if response.get("task_action"):
+                        matches = task_message_matches(edited, markup, kwargs["text"], message_id)
+                        if not matches:
+                            self.prepare_task_recovery(saved, response, "edit_mismatch")
+                            return True
                         response["task_edit"] = "edited"
-                        if isinstance(edited, Message):
-                            response["task_keyboard_confirmed"] = edited.reply_markup == markup
+                        response["task_keyboard_confirmed"] = True
                 except TelegramBadRequest as exc:
-                    if "message is not modified" not in str(exc).lower():
+                    error = exc.message.lower()
+                    if "message is not modified" in error:
+                        if response.get("task_action"):
+                            response["task_edit"] = "already_current"
+                            response["task_keyboard_confirmed"] = True
+                    elif response.get("task_action") and any(
+                        reason in error
+                        for reason in (
+                            "message to edit not found",
+                            "message can't be edited",
+                            "message can not be edited",
+                            "message_id_invalid",
+                        )
+                    ):
+                        self.prepare_task_recovery(saved, response, "uneditable")
+                        return True
+                    else:
                         raise
-                    if response.get("task_action"):
-                        response["task_edit"] = "already_current"
             else:
                 message_id = (await self.bot.send_message(**kwargs)).message_id
-            saved.sent_message_id = message_id
+                if response.get("task_recovery"):
+                    response["recovery_message_id"] = message_id
+            saved.sent_message_id = source or message_id
             if response.get("unread_id") and message_id:
                 from app.unread import register_view
 
