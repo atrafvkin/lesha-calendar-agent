@@ -41,6 +41,10 @@ async def configure_telegram(bot, settings):
     try:
         if (await bot.get_my_name()).name != settings.bot_name:
             await bot.set_my_name(name=settings.bot_name)
+        if settings.bot_description:
+            description = await bot.get_my_description()
+            if description.description != settings.bot_description:
+                await bot.set_my_description(description=settings.bot_description)
     except TelegramRetryAfter:
         logger.warning("telegram name update deferred by rate limit")
     commands = [

@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     database_url: SecretStr
     instance_profile: Literal["legacy", "personal"] = "legacy"
     display_name: str | None = None
+    bot_description: str = ""
     telegram_username: str = "lesha_calendar_agent_bot"
 
     @property

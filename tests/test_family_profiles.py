@@ -59,3 +59,14 @@ async def test_wrong_bot_token_cannot_replace_webhook(settings):
 def test_custom_morning_tick():
     stamp = datetime(2026, 11, 23, 7, 18, 50, tzinfo=UTC)
     assert next_schedule_tick(stamp, "UTC", False, "07:19").minute == 19
+
+
+async def test_personal_schedule_hides_unassigned_sections(db):
+    from tests.test_schedule import setup
+
+    pipe, handle, job, _ = await setup(db)
+    pipe.settings.instance_profile = "personal"
+    await handle(job)
+    body = pipe.bot.send_message.await_args.kwargs["text"]
+    assert "моё расписание" in body
+    assert "расписание оли" not in body and "домашний персонал" not in body

@@ -2,7 +2,7 @@
 
 import asyncio
 
-from app.db import DraftRevision, WriteOperation
+from app.db import DraftRevision, Owner, WriteOperation
 from app.event_queue import enqueue
 from app.event_rules import simple_answer, unsupported_source
 from app.image_dates import clear_visual_answer
@@ -126,7 +126,7 @@ class VoicePipeline:
                         text,
                         data.get("calendars", []),
                         self.pipeline.settings.profile,
-                        data.get("default_calendar_id"),
+                        (await s.get(Owner, row.owner_id)).default_calendar_id,
                     )
                 if answer:
                     if item["field"] != "date" or answer.get("date"):
