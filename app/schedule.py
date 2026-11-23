@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
-from app.db import Calendar, EventJob, Owner, ScheduleState, lock_owner, now
+from app.db import Calendar, EventJob, GoogleConnection, Owner, ScheduleState, lock_owner, now
 from app.google_tasks import schedule_tasks
 from app.schedule_view import SECTIONS, day_bounds, overlap_pairs, project_event, render_schedule
 
@@ -197,6 +197,13 @@ class Schedule:
             owner = await s.get(Owner, p.settings.owner_telegram_id)
             saved = await s.get(ScheduleState, owner.id)
             state = p.vault.open_json(saved.payload_cipher) if saved else {}
+            if not state.get("message_id"):
+                connection = await s.get(GoogleConnection, owner.id)
+                if not connection or not connection.account_calendar_id:
+                    # Calendar consent wakes this job as soon as the first account is connected.
+                    return next_schedule_tick(
+                        stamp, owner.timezone, p.settings.calendar_sync_enabled, owner.morning_time
+                    )
         timezone = owner.timezone
         local = stamp.astimezone(ZoneInfo(timezone))
         day = local.date().isoformat()

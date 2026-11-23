@@ -56,13 +56,16 @@ async def configure_telegram(bot, settings):
             await bot.set_my_commands(commands)
     except TelegramRetryAfter:
         logger.warning("telegram commands update deferred by rate limit")
+    expected_url = settings.public_base_url + "/telegram/webhook"
     await bot.set_webhook(
-        settings.public_base_url + "/telegram/webhook",
+        expected_url,
         secret_token=settings.webhook_secret.get_secret_value(),
         allowed_updates=["message", "callback_query"],
         drop_pending_updates=False,
         max_connections=1,
     )
+    if (await bot.get_webhook_info()).url != expected_url:
+        raise RuntimeError("telegram did not confirm the webhook for this instance")
 
 
 def create_app(settings=None, bot_override=None):

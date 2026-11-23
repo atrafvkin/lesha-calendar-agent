@@ -7,12 +7,12 @@ import pytest
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.methods import EditMessageText
 
-from app.db import Calendar, EventJob, Owner, ScheduleState, now
+from app.db import Calendar, EventJob, GoogleConnection, Owner, ScheduleState, now
 from app.event_queue import Worker
 from app.schedule import JOB_ID, Schedule, next_schedule_tick, wake_schedule
 
 
-async def setup(db, stamp="2026-11-22T06:59:00+03:00"):
+async def setup(db, stamp="2026-11-22T06:59:00+03:00", *, connected=True):
     sessions, google, vault, settings = db
     settings.schedule_enabled = settings.calendar_sync_enabled = True
     bot = SimpleNamespace(
@@ -35,6 +35,10 @@ async def setup(db, stamp="2026-11-22T06:59:00+03:00"):
     clock = [datetime.fromisoformat(stamp)]
     handler = Schedule(pipe, clock=lambda: clock[0])
     async with sessions.begin() as s:
+        if connected:
+            s.add(
+                GoogleConnection(owner_id=settings.owner_telegram_id, account_calendar_id="account")
+            )
         await wake_schedule(s, settings)
     worker = Worker(sessions, handler)
     job = await worker.claim()

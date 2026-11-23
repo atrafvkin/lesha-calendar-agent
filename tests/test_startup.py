@@ -22,6 +22,9 @@ def configured_bot():
         set_my_name=AsyncMock(),
         set_my_commands=AsyncMock(),
         set_webhook=AsyncMock(),
+        get_webhook_info=AsyncMock(
+            return_value=SimpleNamespace(url="https://calendar.example.com/telegram/webhook")
+        ),
     )
 
 

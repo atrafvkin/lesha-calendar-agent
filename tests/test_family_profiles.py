@@ -61,6 +61,22 @@ def test_custom_morning_tick():
     assert next_schedule_tick(stamp, "UTC", False, "07:19").minute == 19
 
 
+async def test_webhook_registration_must_point_to_own_origin(settings):
+    bot = configured_bot()
+    bot.get_webhook_info.return_value.url = "https://other.example.com/telegram/webhook"
+    with pytest.raises(RuntimeError, match="webhook"):
+        await configure_telegram(bot, settings)
+
+
+async def test_fresh_instance_waits_for_first_calendar_consent(db):
+    from tests.test_schedule import setup
+
+    pipe, handle, job, clock = await setup(db, connected=False)
+    assert await handle(job) > clock[0]
+    pipe.events.fresh_calendars.assert_not_awaited()
+    pipe.bot.send_message.assert_not_awaited()
+
+
 async def test_personal_schedule_hides_unassigned_sections(db):
     from tests.test_schedule import setup
 
